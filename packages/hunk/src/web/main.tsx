@@ -5,9 +5,10 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { fetchReview, fetchSearch, fetchSource, postNotes, postViewed } from "./api";
 import { hunkIndexForLine, parseHunkRanges, stepHunk } from "./hunks";
+import { HelpDialog } from "./help";
 import { NoteEditor, NoteThread, type NoteDraft } from "./notes";
 import { EMPTY_SEARCH, SearchBar, type SearchState } from "./search";
-import type { WebNote, WebReview, WebReviewFile, WebSearchHit } from "./types";
+import type { WebNote, WebPreferences, WebReview, WebReviewFile, WebSearchHit } from "./types";
 
 type Layout = "split" | "unified";
 
@@ -20,24 +21,6 @@ interface FileSource {
 const params = new URLSearchParams(location.search);
 const repo = params.get("repo") ?? "";
 const args = params.get("args") ?? "";
-
-/** Read one localStorage value; a blocked store reads as missing. */
-function readStored(key: string) {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-/** Write one localStorage value; a blocked store keeps the value for this tab only. */
-function writeStored(key: string, value: string) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // The value still lives in React state until the tab closes.
-  }
-}
 
 let noteCounter = 0;
 /** Make a note id in the TUI's `user:<ms>-<n>` form. */
@@ -69,6 +52,7 @@ const FileSection = memo(function FileSection({
   selected,
   viewed,
   layout,
+  prefs,
   notes,
   draft,
   handlers,
@@ -83,6 +67,7 @@ const FileSection = memo(function FileSection({
   selected: boolean;
   viewed: boolean;
   layout: Layout;
+  prefs: WebPreferences;
   notes: WebNote[];
   draft: NoteDraft | null;
   handlers: NoteHandlers;
@@ -98,8 +83,9 @@ const FileSection = memo(function FileSection({
   const options = useMemo(
     () => ({
       diffStyle: layout,
-      theme: "github-dark-dimmed" as const,
-      overflow: "scroll" as const,
+      theme: prefs.theme as "github-dark-dimmed",
+      overflow: prefs.wrapLines ? ("wrap" as const) : ("scroll" as const),
+      disableLineNumbers: !prefs.lineNumbers,
       enableGutterUtility: canNote,
       expandUnchanged: source !== undefined,
       onGutterUtilityClick: (range: { start: number; side?: "deletions" | "additions" }) =>
@@ -110,7 +96,7 @@ const FileSection = memo(function FileSection({
           body: "",
         }),
     }),
-    [layout, file.path, handlers, canNote, source],
+    [layout, prefs, file.path, handlers, canNote, source],
   );
 
   // With the full text, Pierre shows the unchanged lines between and around the hunks.
@@ -235,17 +221,20 @@ function splitPath(path: string) {
 /**
  * gunk: show one review in the browser as the TUI does: a file sidebar beside one stream of all
  * file diffs. Viewed marks and notes live in the same files the TUI uses, so both stay in step.
- * `[` / `]` step hunks across the whole stream, `v` marks the selected file viewed, `s` switches
- * split and unified, `r` reloads the review.
+ * Keys follow the TUI; `?` lists them.
  */
 function App() {
   const [review, setReview] = useState<WebReview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [selected, setSelected] = useState(0);
-  const [layout, setLayout] = useState<Layout>(
-    readStored("gunk-layout") === "unified" ? "unified" : "split",
-  );
+  // `0` / `1` / `2` pick auto, unified or split for this page; config.toml sets the start.
+  const [layoutChoice, setLayoutChoice] = useState<WebPreferences["mode"] | null>(null);
+  const [wide, setWide] = useState(() => window.innerWidth >= SPLIT_MIN_WIDTH);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [finder, setFinder] = useState<string | null>(null);
+  const [hideHandled, setHideHandled] = useState(false);
+  const noteIndexRef = useRef(-1);
   const [draft, setDraft] = useState<NoteDraft | null>(null);
   const [search, setSearch] = useState<SearchState>(EMPTY_SEARCH);
   const [loadCount, setLoadCount] = useState(0);
@@ -274,6 +263,26 @@ function App() {
     const timer = setTimeout(() => setNotice(null), 4000);
     return () => clearTimeout(timer);
   }, [notice]);
+
+  useEffect(() => {
+    const onResize = () => setWide(window.innerWidth >= SPLIT_MIN_WIDTH);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const prefs = review?.preferences ?? DEFAULT_PREFERENCES;
+  const mode = layoutChoice ?? prefs.mode;
+  const layout: Layout = mode === "auto" ? (wide ? "split" : "unified") : mode;
+
+  // Page chrome takes its colors from the same theme as the diff.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.style.colorScheme = prefs.appearance;
+    root.dataset.appearance = prefs.appearance;
+    for (const [name, value] of Object.entries(prefs.colors)) {
+      if (value) root.style.setProperty(`--${name}`, value);
+    }
+  }, [prefs]);
 
   const files = review?.files ?? [];
   const reviewRef = useRef(review);
@@ -376,14 +385,32 @@ function App() {
 
   const notesByFile = useMemo(() => {
     const byFile = new Map<string, WebNote[]>();
+    const hidden = new Set(
+      hideHandled
+        ? (review?.notes ?? []).filter((note) => note.handled).map((note) => note.id)
+        : [],
+    );
     for (const note of review?.notes ?? []) {
+      if (hidden.has(note.id) || (note.parentId && hidden.has(note.parentId))) continue;
       byFile.set(note.filePath, [...(byFile.get(note.filePath) ?? []), note]);
     }
     return byFile;
-  }, [review?.notes]);
+  }, [review?.notes, hideHandled]);
+
+  /** Root notes in stream order: by file, then line. */
+  const noteStops = useMemo(() => {
+    const stops: { fileIndex: number; note: WebNote }[] = [];
+    files.forEach((file, fileIndex) => {
+      const roots = (notesByFile.get(file.path) ?? []).filter((note) => !note.parentId);
+      roots.sort((a, b) => a.line - b.line);
+      for (const note of roots) stops.push({ fileIndex, note });
+    });
+    return stops;
+  }, [files, notesByFile]);
 
   /** Select one file and scroll the stream to its top. */
   const selectFile = useCallback((index: number) => {
+    if (index < 0 || index >= (reviewRef.current?.files.length ?? 0)) return;
     setSelected(index);
     document.getElementById(`file-${index}`)?.scrollIntoView({ block: "start" });
   }, []);
@@ -475,23 +502,72 @@ function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "f") {
+        // As in the TUI, ctrl+f opens gunk's search, which also finds text outside the hunks.
+        event.preventDefault();
+        setSearch((current) => ({ ...current, open: true }));
+        return;
+      }
       if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key === "Escape" && helpOpen) {
+        setHelpOpen(false);
+        return;
+      }
       if (event.key === "Escape" && !search.open && search.hits.length > 0) {
         setSearch((current) => ({ ...EMPTY_SEARCH, scope: current.scope }));
         return;
       }
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)
         return;
-      if ((event.key === "]" || event.key === "[") && streamRef.current) {
-        const fileIndex = stepHunk(streamRef.current, event.key === "]" ? 1 : -1);
+      const stream = streamRef.current;
+      const key = event.key;
+      if ((key === "]" || key === "[") && stream) {
+        const fileIndex = stepHunk(stream, key === "]" ? 1 : -1);
         if (fileIndex !== null) setSelected(fileIndex);
-      } else if (event.key === "s") {
-        const next = layout === "split" ? "unified" : "split";
-        writeStored("gunk-layout", next);
-        setLayout(next);
-      } else if (event.key === "v" && files[selected]) {
+      } else if ((key === "}" || key === "{") && noteStops.length > 0) {
+        const count = noteStops.length;
+        noteIndexRef.current = (noteIndexRef.current + (key === "}" ? 1 : -1) + count) % count;
+        const stop = noteStops[noteIndexRef.current]!;
+        setSelected(stop.fileIndex);
+        revealLine(stop.fileIndex, stop.note.side, stop.note.line);
+      } else if (key === "." || key === "J") {
+        selectFile(selected + 1);
+      } else if (key === "," || key === "K") {
+        selectFile(selected - 1);
+      } else if (key === "U" && review) {
+        const next = files.findIndex(
+          (file, index) => index > selected && !file.isBinary && !isViewed(review, file),
+        );
+        if (next >= 0) selectFile(next);
+        else setNotice("No unviewed file below.");
+      } else if ((key === "g" || key === "Home") && stream) {
+        stream.scrollTo({ top: 0 });
+      } else if ((key === "G" || key === "End") && stream) {
+        stream.scrollTo({ top: stream.scrollHeight });
+      } else if ((key === "d" || key === "u") && stream) {
+        stream.scrollBy({ top: ((key === "d" ? 1 : -1) * stream.clientHeight) / 2 });
+      } else if ((key === "f" || key === "b") && stream) {
+        stream.scrollBy({ top: (key === "f" ? 1 : -1) * (stream.clientHeight - 40) });
+      } else if (key === "0" || key === "1" || key === "2") {
+        setLayoutChoice(key === "0" ? "auto" : key === "1" ? "unified" : "split");
+      } else if (key === "V" && files[selected]) {
         toggleViewed(files[selected]);
-      } else if (event.key === "/") {
+      } else if (key === "c" && review?.notes !== null && stream) {
+        const at = firstChangedLineInView(stream, selected);
+        if (at && files[selected])
+          handlers.onDraft({ filePath: files[selected].path, ...at, body: "" });
+      } else if (key === "H") {
+        setHideHandled((hidden) => !hidden);
+      } else if (key === "F" && files[selected]) {
+        toggleWholeFile(files[selected]);
+      } else if (key === "A") {
+        for (const file of files)
+          if (!file.isBinary && !sources.has(file.path)) void showWholeFile(file);
+      } else if (key === "t") {
+        setFinder("");
+      } else if (key === "?") {
+        setHelpOpen((open) => !open);
+      } else if (key === "/") {
         setSearch((current) => ({ ...current, open: true }));
       } else if ((event.key === "n" || event.key === "N") && search.hits.length > 0) {
         const step = event.key === "n" ? 1 : -1;
@@ -523,14 +599,33 @@ function App() {
             {viewedCount}/{files.length} viewed
           </span>
         )}
+        {hideHandled && <span className="muted">handled notes hidden</span>}
         <span className="keys">
           <kbd>[</kbd>
-          <kbd>]</kbd> hunk <kbd>v</kbd> viewed <kbd>z</kbd> whole file <kbd>/</kbd> search{" "}
-          <kbd>s</kbd> {layout} <kbd>r</kbd> reload
+          <kbd>]</kbd> hunk <kbd>V</kbd> viewed <kbd>/</kbd> search <kbd>?</kbd> help
         </span>
       </header>
       <nav className="sidebar" aria-label="Files">
+        {finder !== null && (
+          <input
+            className="finder"
+            autoFocus
+            value={finder}
+            placeholder="Find file…"
+            onChange={(event) => setFinder(event.target.value)}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (event.key === "Escape") setFinder(null);
+              if (event.key === "Enter") {
+                const match = files.findIndex((file) => matchesFinder(file.path, finder));
+                setFinder(null);
+                if (match >= 0) selectFile(match);
+              }
+            }}
+          />
+        )}
         {files.map((file, index) => {
+          if (finder && !matchesFinder(file.path, finder)) return null;
           const [folder, name] = splitPath(file.path);
           const noteCount = notesByFile.get(file.path)?.length ?? 0;
           const viewed = review !== null && isViewed(review, file);
@@ -547,9 +642,12 @@ function App() {
                 onChange={() => toggleViewed(file)}
               />
               <button type="button" title={file.path} onClick={() => selectFile(index)}>
+                {/* The rtl box cuts long paths at the start; bdi keeps the path itself ltr. */}
                 <span className="name">
-                  <span className="folder">{folder}</span>
-                  {name}
+                  <bdi>
+                    <span className="folder">{folder}</span>
+                    {name}
+                  </bdi>
                 </span>
                 {noteCount > 0 && <span className="notes">{noteCount}✎</span>}
                 <span className="add">+{file.additions}</span>
@@ -573,6 +671,7 @@ function App() {
             selected={index === selected}
             viewed={review !== null && isViewed(review, file)}
             layout={layout}
+            prefs={prefs}
             notes={notesByFile.get(file.path) ?? EMPTY_NOTES}
             draft={draft?.filePath === file.path ? draft : null}
             handlers={handlers}
@@ -598,11 +697,57 @@ function App() {
         onClose={() => setSearch((current) => ({ ...current, open: false }))}
       />
       {notice && <div className="toast">{notice}</div>}
+      {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
     </div>
   );
 }
 
 const EMPTY_NOTES: WebNote[] = [];
+
+/** Below this page width, auto layout shows unified diffs, as a narrow terminal does. */
+const SPLIT_MIN_WIDTH = 1100;
+
+/** Settings before the first review loads. */
+const DEFAULT_PREFERENCES: WebPreferences = {
+  theme: "github-dark-dimmed",
+  appearance: "dark",
+  colors: {},
+  mode: "auto",
+  lineNumbers: true,
+  wrapLines: false,
+};
+
+/** True when every character of `query` appears in `path` in order, ignoring case. */
+function matchesFinder(path: string, query: string) {
+  let at = 0;
+  const lower = path.toLowerCase();
+  for (const char of query.toLowerCase()) {
+    at = lower.indexOf(char, at) + 1;
+    if (at === 0) return false;
+  }
+  return true;
+}
+
+/**
+ * Find the first added or removed line of one file that shows in the stream, so `c` can start a
+ * note there. Removed lines note the old side; everything else notes the new side.
+ */
+function firstChangedLineInView(stream: HTMLElement, fileIndex: number) {
+  const root = document
+    .getElementById(`file-${fileIndex}`)
+    ?.querySelector("diffs-container")?.shadowRoot;
+  if (!root) return null;
+  const top = stream.getBoundingClientRect().top;
+  const rows = Array.from(
+    root.querySelectorAll<HTMLElement>('[data-line-type^="change-"][data-column-number]'),
+  );
+  const row = rows.find((candidate) => candidate.getBoundingClientRect().top >= top) ?? rows[0];
+  if (!row) return null;
+  return {
+    side: row.dataset.lineType === "change-deletion" ? ("old" as const) : ("new" as const),
+    line: Number(row.dataset.columnNumber),
+  };
+}
 
 /**
  * Scroll one line of one file to the middle of the stream. Pierre renders after React commits,

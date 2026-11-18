@@ -6,6 +6,9 @@ import { loadAppBootstrap } from "../../core/changeset/loaders";
 import type { DiffFile } from "../../core/changeset/model";
 import type { SavedNoteChange } from "../../core/review/savedNotes";
 import { resolveCanonicalPath } from "../../core/run/paths";
+import { resolveConfiguredCliInput } from "../../core/run/config";
+import type { CommonOptions } from "../../core/run/commandInputs";
+import { bundledThemes, bundledThemesInfo } from "shiki";
 import { hashPatch } from "../../extensions/default/viewed/src/patchHash";
 import {
   readRepoFiles,
@@ -13,7 +16,7 @@ import {
   writeRepoFiles,
 } from "../../extensions/default/viewed/src/viewedFile";
 import page from "../../web/index.html";
-import type { WebReview, WebSearchHit } from "../../web/types";
+import type { WebPreferences, WebReview, WebSearchHit } from "../../web/types";
 import { parseCli } from "../cli";
 import {
   mergeSavedNotes,
@@ -63,6 +66,41 @@ function notesTarget(repo: string) {
   return { branch, filePath: resolveSavedNotesPath(stateDir, repo, branch) };
 }
 
+const FALLBACK_THEME = "github-dark-dimmed";
+
+/** The first of `keys` that the theme defines a color for. */
+function themeColor(colors: Record<string, string>, ...keys: string[]) {
+  for (const key of keys) if (colors[key]) return colors[key];
+  return undefined;
+}
+
+/**
+ * gunk: the view settings the TUI reads from config.toml (theme, layout, line numbers, wrap),
+ * plus the page colors taken from the same theme, so the chrome matches the diff.
+ */
+async function webPreferences(options: CommonOptions): Promise<WebPreferences> {
+  const theme = options.theme && options.theme in bundledThemes ? options.theme : FALLBACK_THEME;
+  const info = bundledThemesInfo.find((candidate) => candidate.id === theme);
+  const loaded = await bundledThemes[theme as keyof typeof bundledThemes]();
+  const colors = (loaded.default.colors ?? {}) as Record<string, string>;
+  return {
+    theme,
+    appearance: info?.type === "light" ? "light" : "dark",
+    colors: {
+      bg: themeColor(colors, "editor.background"),
+      panel: themeColor(colors, "sideBar.background", "editorGroupHeader.tabsBackground"),
+      raised: themeColor(colors, "list.hoverBackground", "editor.lineHighlightBackground"),
+      border: themeColor(colors, "panel.border", "editorGroup.border", "sideBar.border"),
+      text: themeColor(colors, "editor.foreground", "foreground"),
+      muted: themeColor(colors, "descriptionForeground", "editorLineNumber.foreground"),
+      accent: themeColor(colors, "focusBorder", "textLink.foreground", "button.background"),
+    },
+    mode: options.mode ?? "auto",
+    lineNumbers: options.lineNumbers ?? true,
+    wrapLines: options.wrapLines ?? false,
+  };
+}
+
 /**
  * gunk: turn `?repo=<worktree>&args=diff+origin/main+HEAD` into the review the same
  * `gunk diff origin/main HEAD` shows in a terminal, with the viewed marks and saved notes the TUI
@@ -75,7 +113,12 @@ export async function loadWebReview(repoParam: string, args: string): Promise<We
   if (!REVIEW_KINDS.has(input.kind)) {
     throw new Error("args must be a gunk diff, show or stash show command.");
   }
-  const bootstrap = await loadAppBootstrap(input as Parameters<typeof loadAppBootstrap>[0], {
+  // Apply config.toml like the TUI does, so excludes, theme and layout match.
+  const configured = resolveConfiguredCliInput(input as Parameters<typeof loadAppBootstrap>[0], {
+    cwd: repo,
+    vcsCatalog: getBundledVcsCatalog(),
+  });
+  const bootstrap = await loadAppBootstrap(configured.input, {
     cwd: repo,
     vcsCatalog: getBundledVcsCatalog(),
   });
@@ -95,6 +138,7 @@ export async function loadWebReview(repoParam: string, args: string): Promise<We
     })),
     viewed: readRepoFiles(viewedFilePath(), repo, () => {}),
     notes: notes ? readSavedNotes(notes.filePath) : null,
+    preferences: await webPreferences(configured.input.options),
   };
 }
 

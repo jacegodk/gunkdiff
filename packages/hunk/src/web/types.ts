@@ -32,6 +32,21 @@ export interface WebReview {
   viewed: Record<string, { hash: string; at: string }>;
   /** Saved notes of this worktree and branch; null when the review has no git worktree. */
   notes: WebNote[] | null;
+  preferences: WebPreferences;
+}
+
+/** gunk: the TUI's config.toml view settings, and page colors from its theme. */
+export interface WebPreferences {
+  /** A Shiki theme id; unknown ids fall back to github-dark-dimmed. */
+  theme: string;
+  appearance: "dark" | "light";
+  /** Page colors from the theme; a color the theme lacks keeps the page default. */
+  colors: Partial<
+    Record<"bg" | "panel" | "raised" | "border" | "text" | "muted" | "accent", string>
+  >;
+  mode: "auto" | "split" | "unified";
+  lineNumbers: boolean;
+  wrapLines: boolean;
 }
 
 /** gunk: one search hit: the file, the side and line it is on, and the line text. */

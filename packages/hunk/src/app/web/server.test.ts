@@ -1,18 +1,23 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseCli } from "../cli";
-import { changeWebNotes, loadWebReview, setWebViewed } from "./server";
+import { changeWebNotes, loadWebReview, searchWebReview, setWebViewed } from "./server";
 import { webServiceUnit } from "./service";
 
 const dirs: string[] = [];
-const savedStateHome = process.env.XDG_STATE_HOME;
+const savedEnv = { state: process.env.XDG_STATE_HOME, config: process.env.XDG_CONFIG_HOME };
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-  if (savedStateHome === undefined) delete process.env.XDG_STATE_HOME;
-  else process.env.XDG_STATE_HOME = savedStateHome;
+  for (const [name, value] of [
+    ["XDG_STATE_HOME", savedEnv.state],
+    ["XDG_CONFIG_HOME", savedEnv.config],
+  ] as const) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
 });
 
 /** Point the viewed and notes files at a fresh folder; return it. */
@@ -81,6 +86,44 @@ describe("loadWebReview", () => {
     const third = await loadWebReview(repo, "diff HEAD~1 HEAD");
     expect(third.viewed).toEqual({});
     expect(third.notes).toEqual([]);
+  });
+
+  test("takes theme and layout from config.toml, with page colors from the theme", async () => {
+    const config = mkdtempSync(join(tmpdir(), "gunk-web-config-"));
+    dirs.push(config);
+    mkdirSync(join(config, "hunk"));
+    writeFileSync(
+      join(config, "hunk", "config.toml"),
+      'theme = "github-light"\nmode = "unified"\n',
+    );
+    process.env.XDG_CONFIG_HOME = config;
+
+    const { preferences } = await loadWebReview(createWebTestRepo(), "diff HEAD~1 HEAD");
+
+    expect(preferences).toMatchObject({
+      theme: "github-light",
+      appearance: "light",
+      mode: "unified",
+    });
+    expect(preferences.colors.bg).toBe("#fff");
+  });
+
+  test("searches all source or only the diff", async () => {
+    const repo = createWebTestRepo();
+    writeFileSync(join(repo, "a.txt"), "two\nkeep\n");
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "more"], {
+      cwd: repo,
+    });
+    await loadWebReview(repo, "diff HEAD~1 HEAD");
+
+    const source = await searchWebReview(repo, "diff HEAD~1 HEAD", "TWO", "source");
+    const diff = await searchWebReview(repo, "diff HEAD~1 HEAD", "two", "diff");
+
+    expect(source.hits).toEqual([{ path: "a.txt", side: "new", line: 1, text: "two" }]);
+    expect(diff.hits).toEqual([{ path: "a.txt", side: "new", line: 1, text: "two" }]);
+    expect((await searchWebReview(repo, "diff HEAD~1 HEAD", "keep", "diff")).hits).toEqual([
+      { path: "a.txt", side: "new", line: 2, text: "keep" },
+    ]);
   });
 
   test("refuses a relative repo path", async () => {
