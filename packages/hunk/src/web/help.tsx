@@ -5,6 +5,7 @@ const HELP_GROUPS: { title: string; rows: [keys: string[], does: string][] }[] =
   {
     title: "Move",
     rows: [
+      [["j", "k"], "move the cursor down / up a line"],
       [["[", "]"], "previous / next hunk"],
       [["{", "}"], "previous / next note"],
       [[",", "."], "previous / next file"],
@@ -20,10 +21,14 @@ const HELP_GROUPS: { title: string; rows: [keys: string[], does: string][] }[] =
     title: "Review",
     rows: [
       [["V"], "toggle viewed on the selected file"],
-      [["c"], "add a note on the first changed line in view"],
+      [["c"], "add a note on the cursor line"],
+      [["v"], "start / end a line selection"],
+      [["y"], "copy the selection or the cursor line"],
       [["H"], "hide / show handled notes"],
       [["z", "F"], "show the selected file whole"],
       [["A"], "show every file whole"],
+      [["x"], "show 10 more unchanged lines around the hunk"],
+      [["X"], "hide the shown unchanged lines again"],
     ],
   },
   {
@@ -75,8 +80,8 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
           ))}
         </div>
         <div className="dialog-foot">
-          Notes: hover a line number and click <kbd>+</kbd>. Viewed marks and notes are shared with
-          the TUI.
+          Click a line to put the cursor there. Notes: hover a line number and click <kbd>+</kbd>,
+          or press <kbd>c</kbd>. Viewed marks and notes are shared with the TUI.
         </div>
       </div>
     </div>

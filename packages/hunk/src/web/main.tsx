@@ -4,6 +4,14 @@ import { FileDiff, PatchDiff } from "@pierre/diffs/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { fetchReview, fetchSearch, fetchSource, postNotes, postViewed } from "./api";
+import {
+  cursorRow,
+  fileRoot,
+  firstRowInView,
+  selectedText,
+  stepCursor,
+  type Cursor,
+} from "./cursor";
 import { hunkIndexForLine, parseHunkRanges, stepHunk } from "./hunks";
 import { HelpDialog } from "./help";
 import { NoteEditor, NoteThread, type NoteDraft } from "./notes";
@@ -16,6 +24,8 @@ type Layout = "split" | "unified";
 interface FileSource {
   old: string | null;
   new: string | null;
+  /** True shows the whole file (`z`); false keeps the hunks and lets `x` open the gaps. */
+  whole: boolean;
 }
 
 const params = new URLSearchParams(location.search);
@@ -58,7 +68,8 @@ const FileSection = memo(function FileSection({
   handlers,
   canNote,
   source,
-  hit,
+  selection,
+  onLine,
   onSelect,
   onToggleViewed,
 }: {
@@ -75,8 +86,10 @@ const FileSection = memo(function FileSection({
   canNote: boolean;
   /** Full file text, set while `z` shows the whole file. */
   source: FileSource | undefined;
-  /** The current search hit, when it is in this file. */
-  hit: WebSearchHit | undefined;
+  /** The cursor line or visual selection, when it is in this file. */
+  selection: LineSelection | null;
+  /** A click on a line moves the cursor there. */
+  onLine: (fileIndex: number, side: "old" | "new", line: number) => void;
   onSelect: (index: number) => void;
   onToggleViewed: (file: WebReviewFile) => void;
 }) {
@@ -87,7 +100,10 @@ const FileSection = memo(function FileSection({
       overflow: prefs.wrapLines ? ("wrap" as const) : ("scroll" as const),
       disableLineNumbers: !prefs.lineNumbers,
       enableGutterUtility: canNote,
-      expandUnchanged: source !== undefined,
+      expandUnchanged: source?.whole === true,
+      expansionLineCount: EXPAND_STEP,
+      onLineClick: (props: { lineNumber: number; annotationSide: "deletions" | "additions" }) =>
+        onLine(index, props.annotationSide === "deletions" ? "old" : "new", props.lineNumber),
       onGutterUtilityClick: (range: { start: number; side?: "deletions" | "additions" }) =>
         handlers.onDraft({
           filePath: file.path,
@@ -96,7 +112,7 @@ const FileSection = memo(function FileSection({
           body: "",
         }),
     }),
-    [layout, prefs, file.path, handlers, canNote, source],
+    [layout, prefs, file.path, handlers, canNote, source, index, onLine],
   );
 
   // With the full text, Pierre shows the unchanged lines between and around the hunks.
@@ -157,17 +173,7 @@ const FileSection = memo(function FileSection({
     [notes, draft, handlers],
   );
 
-  const selectedLines = useMemo(
-    () =>
-      hit
-        ? {
-            start: hit.line,
-            end: hit.line,
-            side: hit.side === "old" ? ("deletions" as const) : ("additions" as const),
-          }
-        : null,
-    [hit],
-  );
+  const selectedLines = selection;
 
   const folded = viewed || file.isBinary;
   return (
@@ -235,6 +241,9 @@ function App() {
   const [finder, setFinder] = useState<string | null>(null);
   const [hideHandled, setHideHandled] = useState(false);
   const noteIndexRef = useRef(-1);
+  const [cursor, setCursor] = useState<Cursor | null>(null);
+  // The other end of a `v` selection; the cursor is the moving end.
+  const [anchor, setAnchor] = useState<Cursor | null>(null);
   const [draft, setDraft] = useState<NoteDraft | null>(null);
   const [search, setSearch] = useState<SearchState>(EMPTY_SEARCH);
   const [loadCount, setLoadCount] = useState(0);
@@ -408,6 +417,22 @@ function App() {
     return stops;
   }, [files, notesByFile]);
 
+  const onLine = useCallback((fileIndex: number, side: "old" | "new", line: number) => {
+    setCursor({ fileIndex, side, line });
+    setSelected(fileIndex);
+  }, []);
+
+  // Keep the cursor row on screen, below the sticky file header.
+  useEffect(() => {
+    const stream = streamRef.current;
+    const row = cursor && cursorRow(cursor);
+    if (!stream || !row) return;
+    const view = stream.getBoundingClientRect();
+    const box = row.element.getBoundingClientRect();
+    if (box.top < view.top + 70) stream.scrollBy({ top: box.top - view.top - 70 });
+    else if (box.bottom > view.bottom - 40) stream.scrollBy({ top: box.bottom - view.bottom + 40 });
+  }, [cursor]);
+
   /** Select one file and scroll the stream to its top. */
   const selectFile = useCallback((index: number) => {
     if (index < 0 || index >= (reviewRef.current?.files.length ?? 0)) return;
@@ -415,21 +440,30 @@ function App() {
     document.getElementById(`file-${index}`)?.scrollIntoView({ block: "start" });
   }, []);
 
-  /** Load one file's full text so it shows whole; a failure shows as a notice. */
-  const showWholeFile = (file: WebReviewFile) =>
-    fetchSource(repo, args, file.path)
+  /**
+   * Load one file's full text (once) and show it whole, or keep its hunks with openable gaps.
+   * A failure shows as a notice.
+   */
+  const showWholeFile = (file: WebReviewFile, whole = true) => {
+    const held = sources.get(file.path);
+    if (held) {
+      setSources((current) => new Map(current).set(file.path, { ...held, whole }));
+      return Promise.resolve(true);
+    }
+    return fetchSource(repo, args, file.path)
       .then((source) => {
-        setSources((current) => new Map(current).set(file.path, source));
+        setSources((current) => new Map(current).set(file.path, { ...source, whole }));
         return true;
       })
       .catch((reason: unknown) => {
         setNotice(reason instanceof Error ? reason.message : String(reason));
         return false;
       });
+  };
 
   /** Show one file whole, or go back to its hunks. */
   const toggleWholeFile = (file: WebReviewFile) => {
-    if (!sources.has(file.path)) {
+    if (!sources.get(file.path)?.whole) {
       void showWholeFile(file);
       return;
     }
@@ -439,6 +473,14 @@ function App() {
       return next;
     });
   };
+
+  /** Hide every opened gap of one file again: it goes back to its hunks. */
+  const closeGaps = (file: WebReviewFile) =>
+    setSources((current) => {
+      const next = new Map(current);
+      next.delete(file.path);
+      return next;
+    });
 
   /**
    * Move to one search hit: select its file, show the file whole when the hit lies outside its
@@ -457,6 +499,7 @@ function App() {
       return hit.line >= start && hit.line < start + count;
     });
     if (!inHunk && !sources.has(file.path) && !(await showWholeFile(file))) return;
+    setCursor({ fileIndex, side: hit.side, line: hit.line });
     revealLine(fileIndex, hit.side, hit.line);
   };
 
@@ -523,12 +566,42 @@ function App() {
       const key = event.key;
       if ((key === "]" || key === "[") && stream) {
         const fileIndex = stepHunk(stream, key === "]" ? 1 : -1);
-        if (fileIndex !== null) setSelected(fileIndex);
+        if (fileIndex !== null) {
+          setSelected(fileIndex);
+          const at = firstChangedLineInView(stream, fileIndex);
+          if (at) setCursor({ fileIndex, ...at });
+        }
+      } else if (
+        (key === "j" || key === "k" || key === "ArrowDown" || key === "ArrowUp") &&
+        stream
+      ) {
+        const down = key === "j" || key === "ArrowDown";
+        const next = cursor
+          ? stepCursor(cursor, down ? 1 : -1, files.length)
+          : firstRowInView(selected, stream.getBoundingClientRect().top + 60);
+        if (next) {
+          if (anchor && next.fileIndex !== anchor.fileIndex) return;
+          setCursor(next);
+          setSelected(next.fileIndex);
+        }
+      } else if (key === "v") {
+        setAnchor(anchor ? null : cursor);
+      } else if (key === "Escape" && anchor) {
+        setAnchor(null);
+      } else if (key === "y" && cursor) {
+        const text = selectedText(anchor ?? cursor, cursor);
+        const lines = text.split("\n").length;
+        navigator.clipboard
+          .writeText(text)
+          .then(() => setNotice(`Copied ${lines} line${lines === 1 ? "" : "s"}.`))
+          .catch(() => setNotice("The browser refused the clipboard."));
+        setAnchor(null);
       } else if ((key === "}" || key === "{") && noteStops.length > 0) {
         const count = noteStops.length;
         noteIndexRef.current = (noteIndexRef.current + (key === "}" ? 1 : -1) + count) % count;
         const stop = noteStops[noteIndexRef.current]!;
         setSelected(stop.fileIndex);
+        setCursor({ fileIndex: stop.fileIndex, side: stop.note.side, line: stop.note.line });
         revealLine(stop.fileIndex, stop.note.side, stop.note.line);
       } else if (key === "." || key === "J") {
         selectFile(selected + 1);
@@ -553,11 +626,24 @@ function App() {
       } else if (key === "V" && files[selected]) {
         toggleViewed(files[selected]);
       } else if (key === "c" && review?.notes !== null && stream) {
-        const at = firstChangedLineInView(stream, selected);
+        const start = anchor && cursor && anchor.line < cursor.line ? anchor : cursor;
+        const at =
+          start && start.fileIndex === selected ? start : firstChangedLineInView(stream, selected);
+        setAnchor(null);
         if (at && files[selected])
           handlers.onDraft({ filePath: files[selected].path, ...at, body: "" });
       } else if (key === "H") {
         setHideHandled((hidden) => !hidden);
+      } else if (key === "x" && files[selected] && !files[selected].isBinary) {
+        const file = files[selected];
+        const at = cursor?.fileIndex === selected ? cursor : null;
+        const hunkIndex = at ? hunkIndexForLine(file.patch, at.side, at.line) : 0;
+        const fileIndex = selected;
+        void showWholeFile(file, sources.get(file.path)?.whole ?? false).then(
+          (ok) => ok && openGapsAround(fileIndex, hunkIndex),
+        );
+      } else if (key === "X" && files[selected] && !sources.get(files[selected].path)?.whole) {
+        closeGaps(files[selected]);
       } else if (key === "F" && files[selected]) {
         toggleWholeFile(files[selected]);
       } else if (key === "A") {
@@ -586,7 +672,6 @@ function App() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const currentHit = search.hits[search.index];
   const viewedCount = review ? files.filter((file) => isViewed(review, file)).length : 0;
 
   return (
@@ -677,7 +762,8 @@ function App() {
             handlers={handlers}
             canNote={review?.notes !== null}
             source={sources.get(file.path)}
-            hit={currentHit?.path === file.path ? currentHit : undefined}
+            selection={selectionFor(index, cursor, anchor)}
+            onLine={onLine}
             onSelect={setSelected}
             onToggleViewed={toggleViewed}
           />
@@ -703,6 +789,46 @@ function App() {
 }
 
 const EMPTY_NOTES: WebNote[] = [];
+
+/** Unchanged lines one `x` (or one expand click) shows, as in the TUI. */
+const EXPAND_STEP = 10;
+
+/** Pierre's form of a highlighted line range. */
+interface LineSelection {
+  start: number;
+  end: number;
+  side: "deletions" | "additions";
+  endSide: "deletions" | "additions";
+}
+
+/** Pierre side name for a cursor side. */
+function pierreSide(side: "old" | "new") {
+  return side === "old" ? ("deletions" as const) : ("additions" as const);
+}
+
+const selectionCache = new Map<string, LineSelection>();
+/**
+ * The highlight for one file: the `v` selection from anchor to cursor, else the cursor line.
+ * Equal ranges return one object, so memoized files do not re-render.
+ */
+function selectionFor(fileIndex: number, cursor: Cursor | null, anchor: Cursor | null) {
+  if (!cursor || cursor.fileIndex !== fileIndex) return null;
+  const from = anchor && anchor.fileIndex === fileIndex ? anchor : cursor;
+  const [first, last] = from.line <= cursor.line ? [from, cursor] : [cursor, from];
+  const key = `${fileIndex}:${first.side}${first.line}:${last.side}${last.line}`;
+  let selection = selectionCache.get(key);
+  if (!selection) {
+    selection = {
+      start: first.line,
+      end: last.line,
+      side: pierreSide(first.side),
+      endSide: pierreSide(last.side),
+    };
+    selectionCache.clear();
+    selectionCache.set(key, selection);
+  }
+  return selection;
+}
 
 /** Below this page width, auto layout shows unified diffs, as a narrow terminal does. */
 const SPLIT_MIN_WIDTH = 1100;
@@ -767,6 +893,27 @@ function revealLine(fileIndex: number, side: "old" | "new", line: number, triesL
   } else {
     section?.scrollIntoView({ block: "start" });
   }
+}
+
+/**
+ * Open the gaps above and below one hunk by EXPAND_STEP lines, as the TUI `x` does: press
+ * Pierre's expand buttons on the separators around the cursor's hunk (or the first hunk). The
+ * buttons exist only once the full text is loaded, so this retries for a few frames.
+ */
+function openGapsAround(fileIndex: number, hunkIndex: number, triesLeft = 30) {
+  const column = fileRoot(fileIndex)?.querySelector("[data-code]");
+  const buttons = [hunkIndex, hunkIndex + 1].flatMap((index) =>
+    Array.from(
+      column?.querySelectorAll<HTMLElement>(
+        `[data-content] > [data-separator][data-expand-index="${index}"] [data-expand-button]`,
+      ) ?? [],
+    ),
+  );
+  if (buttons.length === 0 && triesLeft > 0) {
+    requestAnimationFrame(() => openGapsAround(fileIndex, hunkIndex, triesLeft - 1));
+    return;
+  }
+  for (const button of buttons) button.click();
 }
 
 createRoot(document.getElementById("root")!).render(<App />);
