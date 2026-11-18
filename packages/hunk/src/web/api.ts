@@ -1,4 +1,4 @@
-import type { WebNote, WebReview, WebSearchHit } from "./types";
+import type { WebNote, WebPreferences, WebReview, WebSearchHit } from "./types";
 
 /** gunk: load one review from the `gunk web` server. */
 export async function fetchReview(repo: string, args: string): Promise<WebReview> {
@@ -28,6 +28,50 @@ export async function fetchSearch(
   const response = await fetch(`/api/search?${new URLSearchParams({ repo, args, q, scope })}`);
   if (!response.ok) throw new Error(await response.text());
   return (await response.json()) as { hits: WebSearchHit[]; truncated: boolean };
+}
+
+/** gunk: one entry of the theme picker. */
+export interface WebThemeChoice {
+  id: string;
+  name: string;
+  appearance: "dark" | "light";
+}
+
+/** gunk: list the themes the page can use. */
+export async function fetchThemes(): Promise<WebThemeChoice[]> {
+  const response = await fetch("/api/themes");
+  if (!response.ok) throw new Error(await response.text());
+  return (await response.json()) as WebThemeChoice[];
+}
+
+/** gunk: read one theme's appearance and page colors. */
+export async function fetchTheme(
+  id: string,
+): Promise<Pick<WebPreferences, "theme" | "appearance" | "colors">> {
+  const response = await fetch(`/api/theme?${new URLSearchParams({ id })}`);
+  if (!response.ok) throw new Error(await response.text());
+  return (await response.json()) as Pick<WebPreferences, "theme" | "appearance" | "colors">;
+}
+
+/** GET one JSON API path; throw the server's message when it refuses. */
+async function getJson<T>(path: string): Promise<T> {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(await response.text());
+  return (await response.json()) as T;
+}
+
+/** gunk: the last commits of the repo, for the commit picker. */
+export function fetchCommits(repo: string) {
+  return getJson<{ sha: string; short: string; subject: string; author: string; when: string }[]>(
+    `/api/commits?${new URLSearchParams({ repo })}`,
+  );
+}
+
+/** gunk: the repo's worktrees and the refs a review can start from, for the review picker. */
+export function fetchTargets(repo: string) {
+  return getJson<{ worktrees: { path: string; branch: string }[]; refs: string[] }>(
+    `/api/targets?${new URLSearchParams({ repo })}`,
+  );
 }
 
 /** POST one JSON body; throw the server's message when it refuses. */

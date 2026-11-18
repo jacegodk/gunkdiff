@@ -79,7 +79,27 @@ function themeColor(colors: Record<string, string>, ...keys: string[]) {
  * plus the page colors taken from the same theme, so the chrome matches the diff.
  */
 async function webPreferences(options: CommonOptions): Promise<WebPreferences> {
-  const theme = options.theme && options.theme in bundledThemes ? options.theme : FALLBACK_THEME;
+  return {
+    ...(await webTheme(options.theme)),
+    mode: options.mode ?? "auto",
+    lineNumbers: options.lineNumbers ?? true,
+    wrapLines: options.wrapLines ?? false,
+    agentNotes: options.agentNotes ?? true,
+  };
+}
+
+/** gunk: every theme the page can use, dark ones first, for the ctrl+t theme picker. */
+export function webThemeList() {
+  return [...bundledThemesInfo]
+    .sort((a, b) => (a.type === b.type ? a.id.localeCompare(b.id) : a.type === "dark" ? -1 : 1))
+    .map((info) => ({ id: info.id, name: info.displayName, appearance: info.type }));
+}
+
+/** gunk: one theme's id, appearance and page colors; an unknown id gives the fallback theme. */
+export async function webTheme(
+  themeId: string | undefined,
+): Promise<Pick<WebPreferences, "theme" | "appearance" | "colors">> {
+  const theme = themeId && themeId in bundledThemes ? themeId : FALLBACK_THEME;
   const info = bundledThemesInfo.find((candidate) => candidate.id === theme);
   const loaded = await bundledThemes[theme as keyof typeof bundledThemes]();
   const colors = (loaded.default.colors ?? {}) as Record<string, string>;
@@ -95,10 +115,6 @@ async function webPreferences(options: CommonOptions): Promise<WebPreferences> {
       muted: themeColor(colors, "descriptionForeground", "editorLineNumber.foreground"),
       accent: themeColor(colors, "focusBorder", "textLink.foreground", "button.background"),
     },
-    mode: options.mode ?? "auto",
-    lineNumbers: options.lineNumbers ?? true,
-    wrapLines: options.wrapLines ?? false,
-    agentNotes: options.agentNotes ?? true,
   };
 }
 
@@ -245,6 +261,64 @@ export async function searchWebReview(
   return { hits, truncated: false };
 }
 
+/** Run one read-only git command in `repo`; throw git's message when it fails. */
+async function git(repo: string, ...args: string[]) {
+  const child = Bun.spawn(["git", ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  if (exitCode !== 0) throw new Error(stderr.trim() || `git ${args[0]} failed`);
+  return stdout;
+}
+
+/** gunk: the last commits of `repo`'s HEAD, for the commit picker (ctrl+alt+p). */
+export async function listWebCommits(repoParam: string) {
+  const repo = requireRepo(repoParam);
+  const out = await git(repo, "log", "-300", "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ar");
+  return out
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [sha, short, subject, author, when] = line.split("\x1f");
+      return {
+        sha: sha!,
+        short: short!,
+        subject: subject ?? "",
+        author: author ?? "",
+        when: when ?? "",
+      };
+    });
+}
+
+/**
+ * gunk: what the review picker (P) offers: the worktrees of `repo`'s repository with their
+ * branches, and the refs a review can start from.
+ */
+export async function listWebReviewTargets(repoParam: string) {
+  const repo = requireRepo(repoParam);
+  const worktrees: { path: string; branch: string }[] = [];
+  for (const block of (await git(repo, "worktree", "list", "--porcelain")).split("\n\n")) {
+    const path = /^worktree (.+)$/m.exec(block)?.[1];
+    const branch = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1] ?? "detached";
+    if (path && !/^prunable/m.test(block)) worktrees.push({ path, branch });
+  }
+  const refs = (
+    await git(
+      repo,
+      "for-each-ref",
+      "--sort=-committerdate",
+      "--format=%(refname:short)",
+      "refs/remotes",
+      "refs/heads",
+    )
+  )
+    .split("\n")
+    .filter((ref) => ref && !ref.endsWith("/HEAD"));
+  return { worktrees, refs };
+}
+
 /** Mark `path` viewed at `hash`, or clear its mark when `hash` is null. */
 export function setWebViewed(repoParam: string, path: string, hash: string | null) {
   const repo = requireRepo(repoParam);
@@ -342,6 +416,26 @@ export async function serveWebViewer(port: number) {
             ),
           );
         }),
+      },
+      "/api/commits": {
+        GET: api(false, async (request) =>
+          Response.json(await listWebCommits(new URL(request.url).searchParams.get("repo") ?? "")),
+        ),
+      },
+      "/api/targets": {
+        GET: api(false, async (request) =>
+          Response.json(
+            await listWebReviewTargets(new URL(request.url).searchParams.get("repo") ?? ""),
+          ),
+        ),
+      },
+      "/api/themes": {
+        GET: api(false, async () => Response.json(webThemeList())),
+      },
+      "/api/theme": {
+        GET: api(false, async (request) =>
+          Response.json(await webTheme(new URL(request.url).searchParams.get("id") ?? undefined)),
+        ),
       },
       "/api/viewed": {
         POST: api(true, async (request) => {

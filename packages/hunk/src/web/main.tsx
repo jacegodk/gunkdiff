@@ -3,7 +3,17 @@ import { processFile } from "@pierre/diffs";
 import { FileDiff, PatchDiff } from "@pierre/diffs/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { fetchReview, fetchSearch, fetchSource, postNotes, postViewed } from "./api";
+import {
+  fetchCommits,
+  fetchReview,
+  fetchSearch,
+  fetchSource,
+  fetchTargets,
+  fetchTheme,
+  fetchThemes,
+  postNotes,
+  postViewed,
+} from "./api";
 import {
   cursorRow,
   fileRoot,
@@ -15,6 +25,7 @@ import {
 import { hunkIndexForLine, parseHunkRanges, stepHunk } from "./hunks";
 import { HelpDialog } from "./help";
 import { AgentCard, NoteEditor, NoteThread, type NoteDraft } from "./notes";
+import { Picker, type PickerItem } from "./picker";
 import { EMPTY_SEARCH, SearchBar, type SearchState } from "./search";
 import type {
   WebAgentNote,
@@ -278,6 +289,12 @@ function App() {
   // `a` toggles agent notes for this page; config.toml's agent_notes sets the start.
   const [agentChoice, setAgentChoice] = useState<boolean | null>(null);
   const [singleFile, setSingleFile] = useState(false);
+  // ctrl+t picks a theme for this page; it previews while the picker moves.
+  const [themeOverride, setThemeOverride] = useState<Pick<
+    WebPreferences,
+    "theme" | "appearance" | "colors"
+  > | null>(null);
+  const [picker, setPicker] = useState<PickerState | null>(null);
   const [draft, setDraft] = useState<NoteDraft | null>(null);
   const [search, setSearch] = useState<SearchState>(EMPTY_SEARCH);
   const [loadCount, setLoadCount] = useState(0);
@@ -313,7 +330,11 @@ function App() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  const prefs = review?.preferences ?? DEFAULT_PREFERENCES;
+  const basePrefs = review?.preferences ?? DEFAULT_PREFERENCES;
+  const prefs = useMemo(
+    () => (themeOverride ? { ...basePrefs, ...themeOverride } : basePrefs),
+    [basePrefs, themeOverride],
+  );
   const mode = layoutChoice ?? prefs.mode;
   const showAgent = agentChoice ?? prefs.agentNotes;
   const layout: Layout = mode === "auto" ? (wide ? "split" : "unified") : mode;
@@ -323,8 +344,10 @@ function App() {
     const root = document.documentElement;
     root.style.colorScheme = prefs.appearance;
     root.dataset.appearance = prefs.appearance;
-    for (const [name, value] of Object.entries(prefs.colors)) {
+    for (const name of THEME_COLOR_NAMES) {
+      const value = prefs.colors[name];
       if (value) root.style.setProperty(`--${name}`, value);
+      else root.style.removeProperty(`--${name}`);
     }
   }, [prefs]);
 
@@ -468,6 +491,83 @@ function App() {
     else if (box.bottom > view.bottom - 40) stream.scrollBy({ top: box.bottom - view.bottom + 40 });
   }, [cursor]);
 
+  /** Open the ctrl+t theme picker; moving previews, Esc restores the theme it opened with. */
+  const openThemePicker = () => {
+    const before = themeOverride;
+    const preview = (id: string) =>
+      fetchTheme(id)
+        .then(setThemeOverride)
+        .catch(() => {});
+    setPicker({ title: "Choose theme", items: [], loading: true, initialId: prefs.theme });
+    fetchThemes()
+      .then((themes) =>
+        setPicker({
+          title: "Choose theme",
+          items: themes.map((theme) => ({
+            id: theme.id,
+            label: theme.name,
+            detail: theme.appearance,
+          })),
+          initialId: prefs.theme,
+          onHighlight: (item) => void preview(item.id),
+          onPick: () => setPicker(null),
+          onCancel: () => {
+            setThemeOverride(before);
+            setPicker(null);
+          },
+        }),
+      )
+      .catch(pickerFailed);
+  };
+
+  /** Open the ctrl+alt+p commit picker; picking reviews that commit (`gunk show <sha>`). */
+  const openCommitPicker = () => {
+    setPicker({ title: "Pick a commit to review", items: [], loading: true });
+    fetchCommits(repo)
+      .then((commits) =>
+        setPicker({
+          title: "Pick a commit to review",
+          items: commits.map((commit) => ({
+            id: commit.sha,
+            label: `${commit.short} ${commit.subject}`,
+            detail: `${commit.author}, ${commit.when}`,
+          })),
+          onPick: (item) => openReview(repo, `show ${item.id}`),
+        }),
+      )
+      .catch(pickerFailed);
+  };
+
+  /** Open the P review picker: first a worktree, then the base to diff it against. */
+  const openReviewPicker = () => {
+    setPicker({ title: "Pick worktree", items: [], loading: true });
+    fetchTargets(repo)
+      .then(({ worktrees, refs }) =>
+        setPicker({
+          title: "Pick worktree",
+          items: worktrees.map((worktree) => ({
+            id: worktree.path,
+            label: worktree.path,
+            detail: worktree.branch,
+          })),
+          initialId: worktrees.find((worktree) => repo.startsWith(worktree.path))?.path,
+          onPick: (worktree) =>
+            setPicker({
+              title: `Pick base for ${worktree.detail ?? worktree.label}`,
+              items: refs.map((ref) => ({ id: ref, label: ref })),
+              onPick: (base) => openReview(worktree.id, `diff ${base.id} HEAD`),
+            }),
+        }),
+      )
+      .catch(pickerFailed);
+  };
+
+  /** Close a picker whose list could not load, and say why. */
+  const pickerFailed = (reason: unknown) => {
+    setPicker(null);
+    setNotice(reason instanceof Error ? reason.message : String(reason));
+  };
+
   /** Select one file and scroll the stream to its top. */
   const selectFile = useCallback((index: number) => {
     if (index < 0 || index >= (reviewRef.current?.files.length ?? 0)) return;
@@ -580,6 +680,17 @@ function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (picker) return;
+      if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "t") {
+        event.preventDefault();
+        openThemePicker();
+        return;
+      }
+      if (event.ctrlKey && event.altKey && event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        openCommitPicker();
+        return;
+      }
       if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "f") {
         // As in the TUI, ctrl+f opens gunk's search, which also finds text outside the hunks.
         event.preventDefault();
@@ -672,6 +783,8 @@ function App() {
         setAnchor(null);
         if (at && files[selected])
           handlers.onDraft({ filePath: files[selected].path, ...at, body: "" });
+      } else if (key === "P") {
+        openReviewPicker();
       } else if (key === "a") {
         setAgentChoice(!showAgent);
       } else if (key === "o") {
@@ -833,11 +946,42 @@ function App() {
       />
       {notice && <div className="toast">{notice}</div>}
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
+      {picker && (
+        <Picker
+          key={picker.title}
+          title={picker.title}
+          items={picker.items}
+          initialId={picker.initialId}
+          loading={picker.loading}
+          onHighlight={picker.onHighlight}
+          onPick={picker.onPick ?? (() => setPicker(null))}
+          onCancel={picker.onCancel ?? (() => setPicker(null))}
+        />
+      )}
     </div>
   );
 }
 
 const EMPTY_NOTES: WebNote[] = [];
+
+/** One open picker: its rows and what picking, previewing and cancelling do. */
+interface PickerState {
+  title: string;
+  items: PickerItem[];
+  initialId?: string;
+  loading?: boolean;
+  onHighlight?: (item: PickerItem) => void;
+  onPick?: (item: PickerItem) => void;
+  onCancel?: () => void;
+}
+
+/** The page colors a theme sets; see WebPreferences.colors. */
+const THEME_COLOR_NAMES = ["bg", "panel", "raised", "border", "text", "muted", "accent"] as const;
+
+/** Load another review in this tab, as `gunk <args>` in `repo` would show it. */
+function openReview(repo: string, args: string) {
+  location.href = `/?${new URLSearchParams({ repo, args })}`;
+}
 
 /** The agent notes of one file that name no line: they show above the file's diff. */
 function fileAgentNotes(file: WebReviewFile) {
