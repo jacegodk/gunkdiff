@@ -1,5 +1,4 @@
 import { useCallback, useRef, useState } from "react";
-import { commitFile, suggestCommitMessage } from "../lib/commitEdit";
 
 export interface CommitEditState {
   repoRoot: string;
@@ -16,9 +15,15 @@ export interface CommitEditState {
  * dropped; Esc waits while git commits.
  */
 export function useCommitEditController({
+  commitFile,
+  suggestCommitMessage,
   onCommitted,
   showNotice,
 }: {
+  /** Commit only one file; resolves to git's error text, or null. App passes app/commitEdit's. */
+  commitFile: (repoRoot: string, path: string, message: string) => Promise<string | null>;
+  /** Write a commit subject for one file's edit. */
+  suggestCommitMessage: (repoRoot: string, path: string) => Promise<string>;
   onCommitted: () => void;
   showNotice: (message: string) => void;
 }) {

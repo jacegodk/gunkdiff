@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CliInput } from "../../core/run/commandInputs";
+import type { CliInput } from "../core/run/commandInputs";
 import {
   cleanSuggestedMessage,
   commitFile,

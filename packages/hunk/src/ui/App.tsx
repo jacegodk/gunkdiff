@@ -130,7 +130,12 @@ import {
 import { HUNK_FILES_PANE_KEY } from "../extensions/extensionIds";
 import { maxFileHeaderStatsWidth } from "./lib/fileHeader";
 import { setMouseCapture } from "./lib/mouseCapture";
-import { fileHasUncommittedEdit, reviewEndsAtCommit } from "./lib/commitEdit";
+import {
+  commitFile,
+  fileHasUncommittedEdit,
+  reviewEndsAtCommit,
+  suggestCommitMessage,
+} from "../app/commitEdit";
 import { openSelectedFileInEditor } from "./lib/openInEditor";
 import { resolveResponsiveLayout } from "./lib/responsive";
 import type { WorkspaceRefreshRequest } from "./currentReviewRefresh";
@@ -1262,7 +1267,12 @@ export function App({
     }
   }, [canRefreshCurrentInput, triggerRefreshCurrentInput]);
   const { commitEdit, acceptCommitEdit, closeCommitEdit, openCommitEdit, setCommitEditMessage } =
-    useCommitEditController({ onCommitted: refreshAfterCommit, showNotice: showSessionNotice });
+    useCommitEditController({
+      commitFile,
+      suggestCommitMessage,
+      onCommitted: refreshAfterCommit,
+      showNotice: showSessionNotice,
+    });
 
   const triggerEditSelectedFile = useCallback(() => {
     const basePath = isVcsReviewInput(bootstrap.input)

@@ -1,13 +1,13 @@
 import { existsSync } from "node:fs";
-import { basename, resolve, win32 } from "node:path";
+import { resolve } from "node:path";
 import type { CliRenderer } from "@opentui/core";
 import type { DiffFile } from "../../core/changeset/model";
 import type { LineCursor } from "./lineCursors";
 
-export interface EditorCommand {
-  command: string;
-  args: string[];
-}
+import { buildEditorCommand, shouldSuspendForEditor } from "../../core/run/editorCommand";
+
+export { buildEditorCommand, shouldSuspendForEditor };
+export type { EditorCommand } from "../../core/run/editorCommand";
 
 type DiffHunk = DiffFile["metadata"]["hunks"][number];
 
@@ -76,66 +76,6 @@ function selectedLine(
   }
 
   return selectedHunk?.additionStart ?? 1;
-}
-
-function splitEditorCommand(editor: string) {
-  return (
-    editor
-      .match(/(?:[^\s"']+|"(?:\\.|[^"])*"|'(?:\\.|[^'])*')+/g)
-      ?.map((token) => token.replace(/^(["'])(.*)\1$/, "$2")) ?? []
-  );
-}
-
-function editorProgram(editor: string) {
-  const [firstToken = ""] = splitEditorCommand(editor);
-  return basename(win32.basename(firstToken))
-    .replace(/\.(?:cmd|exe)$/i, "")
-    .toLowerCase();
-}
-
-const VI_STYLE_EDITORS = ["vim", "nvim", "vi"];
-const CODE_STYLE_EDITORS = ["code", "code-insiders", "cursor"];
-
-/** Suspend for terminal editors. */
-export function shouldSuspendForEditor(editor: string) {
-  const program = editorProgram(editor);
-  if (CODE_STYLE_EDITORS.includes(program)) {
-    return false;
-  }
-
-  return true;
-}
-
-/** Build an editor process invocation without shell quoting so paths stay cross-platform. */
-export function buildEditorCommand({
-  editor,
-  filePath,
-  line,
-}: {
-  editor: string;
-  filePath: string;
-  line: number;
-}): EditorCommand {
-  const [command = "", ...editorArgs] = splitEditorCommand(editor);
-  const program = editorProgram(editor);
-
-  if (VI_STYLE_EDITORS.includes(program)) {
-    return { command, args: [...editorArgs, `+${line}`, filePath] };
-  }
-
-  if (CODE_STYLE_EDITORS.includes(program)) {
-    return { command, args: [...editorArgs, "--goto", `${filePath}:${line}`] };
-  }
-
-  if (program == "hx") {
-    return { command, args: [...editorArgs, `${filePath}:${line}`] };
-  }
-
-  if (program === "zed" || program === "zeditor") {
-    return { command, args: [...editorArgs, `${filePath}:${line}`] };
-  }
-
-  return { command, args: [...editorArgs, filePath] };
 }
 
 /** Resolve diff paths relative to their source repo instead of the launch cwd. */

@@ -1,4 +1,4 @@
-import type { CliInput } from "../../core/run/commandInputs";
+import type { CliInput } from "../core/run/commandInputs";
 
 /** Longest diff handed to the message writer; a larger edit is cut, which still names its gist. */
 const MAX_DIFF_CHARS = 20_000;
