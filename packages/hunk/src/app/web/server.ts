@@ -1,11 +1,7 @@
-import { statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute } from "node:path";
 import { isGitWorktree, resolveGitBranch } from "@hunk/git";
 import { loadAppBootstrap } from "../../core/changeset/loaders";
-import type { DiffFile } from "../../core/changeset/model";
 import type { SavedNoteChange } from "../../core/review/savedNotes";
-import { resolveCanonicalPath } from "../../core/run/paths";
 import { resolveConfiguredCliInput } from "../../core/run/config";
 import type { CommonOptions } from "../../core/run/commandInputs";
 import { bundledThemes, bundledThemesInfo } from "shiki";
@@ -25,30 +21,10 @@ import {
   resolveSavedNotesPath,
 } from "../savedNotesFile";
 import { getBundledVcsCatalog } from "../vcsCatalog";
+import { commitWebEdit, startWebEdit, suggestWebCommitMessage, webEditState } from "./edit";
+import { keepReview, keptReview, requireRepo } from "./kept";
 
 const REVIEW_KINDS = new Set(["vcs", "show", "stash-show"]);
-
-/** How many loaded reviews keep their files in memory for `/api/source`. */
-const KEPT_REVIEWS = 8;
-/** The files of recently loaded reviews by `repo\nargs`, oldest first. */
-const keptReviewFiles = new Map<string, DiffFile[]>();
-
-/** Remember one review's files, dropping the oldest review past KEPT_REVIEWS. */
-function keepReviewFiles(key: string, files: DiffFile[]) {
-  keptReviewFiles.delete(key);
-  keptReviewFiles.set(key, files);
-  if (keptReviewFiles.size > KEPT_REVIEWS) {
-    keptReviewFiles.delete(keptReviewFiles.keys().next().value!);
-  }
-}
-
-/** Check that `repo` names an existing directory by its absolute path, and return it canonical. */
-function requireRepo(repo: string) {
-  if (!isAbsolute(repo) || !statSync(repo, { throwIfNoEntry: false })?.isDirectory()) {
-    throw new Error(`repo must name an existing directory by its absolute path: ${repo}`);
-  }
-  return resolveCanonicalPath(repo);
-}
 
 /** The viewed marks file the TUI's hunk-viewed extension reads and writes. */
 function viewedFilePath() {
@@ -139,7 +115,11 @@ export async function loadWebReview(repoParam: string, args: string): Promise<We
     cwd: repo,
     vcsCatalog: getBundledVcsCatalog(),
   });
-  keepReviewFiles(`${repo}\n${args}`, bootstrap.changeset.files);
+  keepReview(`${repo}\n${args}`, {
+    files: bootstrap.changeset.files,
+    repoRoot: bootstrap.reloadContext.repoRoot ?? repo,
+    input: bootstrap.input,
+  });
   const notes = notesTarget(repo);
   return {
     title: bootstrap.changeset.title,
@@ -182,9 +162,7 @@ export async function loadWebReview(repoParam: string, args: string): Promise<We
  * review must be loaded first; a review that dropped out of memory asks for a reload.
  */
 export async function loadWebSource(repoParam: string, args: string, path: string) {
-  const repo = requireRepo(repoParam);
-  const files = keptReviewFiles.get(`${repo}\n${args}`);
-  if (!files) throw new Error("This review is no longer loaded; press r to reload it.");
+  const { files } = keptReview(repoParam, args);
   const fetcher = files.find((file) => file.path === path)?.sourceFetcher;
   if (!fetcher) throw new Error(`No source text for ${path}.`);
   const [oldText, newText] = await Promise.all([
@@ -234,9 +212,7 @@ export async function searchWebReview(
   query: string,
   scope: "source" | "diff",
 ) {
-  const repo = requireRepo(repoParam);
-  const files = keptReviewFiles.get(`${repo}\n${args}`);
-  if (!files) throw new Error("This review is no longer loaded; press r to reload it.");
+  const { files } = keptReview(repoParam, args);
   const needle = query.toLowerCase();
   const hits: WebSearchHit[] = [];
   if (!needle) return { hits, truncated: false };
@@ -378,6 +354,8 @@ export async function serveWebViewer(port: number) {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     development: false,
+    // A commit message from `claude -p` can take up to a minute.
+    idleTimeout: 90,
     port,
     routes: {
       "/": page,
@@ -428,6 +406,47 @@ export async function serveWebViewer(port: number) {
             await listWebReviewTargets(new URL(request.url).searchParams.get("repo") ?? ""),
           ),
         ),
+      },
+      "/api/edit": {
+        GET: api(false, async (request) =>
+          Response.json(webEditState(new URL(request.url).searchParams.get("id") ?? "")),
+        ),
+        POST: api(true, async (request) => {
+          const body = (await request.json()) as {
+            repo: string;
+            args: string;
+            path: string;
+            line: number;
+          };
+          return Response.json({
+            id: startWebEdit(body.repo, body.args, String(body.path), Number(body.line) || 1),
+          });
+        }),
+      },
+      "/api/suggest": {
+        POST: api(true, async (request) => {
+          const body = (await request.json()) as { repo: string; args: string; path: string };
+          return Response.json({
+            message: await suggestWebCommitMessage(body.repo, body.args, String(body.path)),
+          });
+        }),
+      },
+      "/api/commit": {
+        POST: api(true, async (request) => {
+          const body = (await request.json()) as {
+            repo: string;
+            args: string;
+            path: string;
+            message: string;
+          };
+          const error = await commitWebEdit(
+            body.repo,
+            body.args,
+            String(body.path),
+            String(body.message),
+          );
+          return Response.json({ error });
+        }),
       },
       "/api/themes": {
         GET: api(false, async () => Response.json(webThemeList())),

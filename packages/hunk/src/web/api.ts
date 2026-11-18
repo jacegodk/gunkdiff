@@ -74,7 +74,7 @@ export function fetchTargets(repo: string) {
   );
 }
 
-/** POST one JSON body; throw the server's message when it refuses. */
+/** POST one JSON body; throw the server's message when it refuses, else return the response. */
 async function post(path: string, body: unknown) {
   const response = await fetch(path, {
     method: "POST",
@@ -82,14 +82,45 @@ async function post(path: string, body: unknown) {
     body: JSON.stringify(body),
   });
   if (!response.ok) throw new Error(await response.text());
+  return response;
+}
+
+/** gunk: open one file in the editor at `line`; returns the edit id to poll. */
+export async function postEdit(repo: string, args: string, path: string, line: number) {
+  const response = await post("/api/edit", { repo, args, path, line });
+  return ((await response.json()) as { id: string }).id;
+}
+
+/** gunk: what one edit does now; see WebEditState on the server. */
+export function fetchEditState(id: string) {
+  return getJson<
+    | { state: "editing" }
+    | { state: "failed"; message: string }
+    | { state: "done"; committable: boolean }
+  >(`/api/edit?${new URLSearchParams({ id })}`);
+}
+
+/** gunk: ask Claude for a commit message for one edited file. */
+export async function postSuggest(repo: string, args: string, path: string) {
+  const response = await post("/api/suggest", { repo, args, path });
+  return ((await response.json()) as { message: string }).message;
+}
+
+/** gunk: commit only one file; returns git's error text, or null. */
+export async function postCommit(repo: string, args: string, path: string, message: string) {
+  const response = await post("/api/commit", { repo, args, path, message });
+  return ((await response.json()) as { error: string | null }).error;
 }
 
 /** gunk: mark one file viewed at its patch hash, or clear its mark with null. */
-export function postViewed(repo: string, path: string, hash: string | null) {
-  return post("/api/viewed", { repo, path, hash });
+export async function postViewed(repo: string, path: string, hash: string | null) {
+  await post("/api/viewed", { repo, path, hash });
 }
 
 /** gunk: save or delete notes in the worktree's notes file, which the TUI shares. */
-export function postNotes(repo: string, changes: Array<{ upsert: WebNote } | { remove: string }>) {
-  return post("/api/notes", { repo, changes });
+export async function postNotes(
+  repo: string,
+  changes: Array<{ upsert: WebNote } | { remove: string }>,
+) {
+  await post("/api/notes", { repo, changes });
 }

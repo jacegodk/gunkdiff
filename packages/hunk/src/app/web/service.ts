@@ -18,17 +18,37 @@ function currentGunkCommand() {
   return Bun.main.startsWith("/$bunfs/") ? [process.execPath] : [process.execPath, Bun.main];
 }
 
-/** Build the unit text that runs `gunk web --port <port>` and restarts it after a crash. */
-export function webServiceUnit(command: readonly string[], port: number) {
-  const execStart = [...command, "web", "--port", String(port)]
-    .map((part) => `"${part.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`)
-    .join(" ");
+/**
+ * The variables `gunk web start` copies from the shell into the service: PATH finds the editor,
+ * the terminal and `claude`; the rest pick the editor and terminal `e` opens.
+ */
+const PASSED_ENV = ["PATH", "EDITOR", "VISUAL", "GUNK_WEB_TERMINAL"] as const;
+
+/** Quote one value for a systemd unit line; `%` is a unit specifier, so it doubles. */
+function unitQuote(value: string) {
+  return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%")}"`;
+}
+
+/**
+ * Build the unit text that runs `gunk web --port <port>` and restarts it after a crash. `env`
+ * gives the PASSED_ENV values to copy; unset ones are left out.
+ */
+export function webServiceUnit(
+  command: readonly string[],
+  port: number,
+  env: Record<string, string | undefined> = {},
+) {
+  const execStart = [...command, "web", "--port", String(port)].map(unitQuote).join(" ");
+  const environment = PASSED_ENV.filter((name) => env[name]).map(
+    (name) => `Environment=${unitQuote(`${name}=${env[name]}`)}`,
+  );
   return [
     "[Unit]",
     `Description=gunk browser diff viewer on 127.0.0.1:${port}`,
     "",
     "[Service]",
     `ExecStart=${execStart}`,
+    ...environment,
     "Restart=on-failure",
     "",
     "[Install]",
@@ -58,7 +78,10 @@ async function systemctl(...args: string[]) {
 export async function startWebService(port: number) {
   const directory = userUnitDirectory();
   await mkdir(directory, { recursive: true });
-  await writeFile(join(directory, SERVICE_NAME), webServiceUnit(currentGunkCommand(), port));
+  await writeFile(
+    join(directory, SERVICE_NAME),
+    webServiceUnit(currentGunkCommand(), port, process.env),
+  );
   await systemctl("daemon-reload");
   await systemctl("enable", SERVICE_NAME);
   await systemctl("restart", SERVICE_NAME);

@@ -5,15 +5,20 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   fetchCommits,
+  fetchEditState,
   fetchReview,
   fetchSearch,
   fetchSource,
   fetchTargets,
   fetchTheme,
   fetchThemes,
+  postCommit,
+  postEdit,
   postNotes,
+  postSuggest,
   postViewed,
 } from "./api";
+import { CommitDialog, type CommitPrompt } from "./commit";
 import {
   cursorRow,
   fileRoot,
@@ -121,6 +126,7 @@ const FileSection = memo(function FileSection({
       theme: prefs.theme as "github-dark-dimmed",
       overflow: prefs.wrapLines ? ("wrap" as const) : ("scroll" as const),
       disableLineNumbers: !prefs.lineNumbers,
+      unsafeCSS: FILE_HEADER_CSS,
       enableGutterUtility: canNote,
       expandUnchanged: source?.whole === true,
       expansionLineCount: EXPAND_STEP,
@@ -295,6 +301,7 @@ function App() {
     "theme" | "appearance" | "colors"
   > | null>(null);
   const [picker, setPicker] = useState<PickerState | null>(null);
+  const [commitPrompt, setCommitPrompt] = useState<CommitPrompt | null>(null);
   const [draft, setDraft] = useState<NoteDraft | null>(null);
   const [search, setSearch] = useState<SearchState>(EMPTY_SEARCH);
   const [loadCount, setLoadCount] = useState(0);
@@ -562,6 +569,71 @@ function App() {
       .catch(pickerFailed);
   };
 
+  /**
+   * Open one file in the editor at the cursor line, as the TUI `e` does. When the editor closes,
+   * a review that ends at a commit offers to commit the edit; any other review reloads.
+   */
+  const editFile = (file: WebReviewFile) => {
+    const fileIndex = files.indexOf(file);
+    const at = cursor?.fileIndex === fileIndex ? cursor : null;
+    const ranges = parseHunkRanges(file.patch);
+    // The editor shows the new file, so an old-side cursor lands where its hunk starts there.
+    const line =
+      at?.side === "new"
+        ? at.line
+        : (ranges[at ? hunkIndexForLine(file.patch, "old", at.line) : 0]?.newStart ?? 1);
+    const failed = (reason: unknown) =>
+      setNotice(reason instanceof Error ? reason.message : String(reason));
+    postEdit(repo, args, file.path, line)
+      .then((id) => {
+        setNotice(`Editing ${file.path}…`);
+        const poll = () =>
+          fetchEditState(id)
+            .then((state) => {
+              if (state.state === "editing") {
+                setTimeout(poll, 1000);
+              } else if (state.state === "failed") {
+                setNotice(state.message);
+              } else if (state.committable) {
+                setNotice(null);
+                setCommitPrompt({ path: file.path, message: "", busy: "suggesting" });
+                postSuggest(repo, args, file.path)
+                  .catch(() => `update ${file.path}`)
+                  .then((message) =>
+                    setCommitPrompt((current) =>
+                      current?.path === file.path && current.busy === "suggesting"
+                        ? { ...current, message, busy: null }
+                        : current,
+                    ),
+                  );
+              } else {
+                setNotice(null);
+                setLoadCount((count) => count + 1);
+              }
+            })
+            .catch(failed);
+        setTimeout(poll, 1000);
+      })
+      .catch(failed);
+  };
+
+  /** Commit the prompt's file with its message, then reload so the review shows the edit. */
+  const commitEdit = () => {
+    const prompt = commitPrompt;
+    if (!prompt || prompt.busy !== null || !prompt.message.trim()) return;
+    setCommitPrompt({ ...prompt, busy: "committing" });
+    postCommit(repo, args, prompt.path, prompt.message)
+      .then((error) => {
+        setCommitPrompt(null);
+        setNotice(error ?? `Committed ${prompt.path}.`);
+        if (!error) setLoadCount((count) => count + 1);
+      })
+      .catch((reason: unknown) => {
+        setCommitPrompt({ ...prompt, busy: null });
+        setNotice(reason instanceof Error ? reason.message : String(reason));
+      });
+  };
+
   /** Close a picker whose list could not load, and say why. */
   const pickerFailed = (reason: unknown) => {
     setPicker(null);
@@ -680,7 +752,7 @@ function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (picker) return;
+      if (picker || commitPrompt) return;
       if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "t") {
         event.preventDefault();
         openThemePicker();
@@ -783,6 +855,8 @@ function App() {
         setAnchor(null);
         if (at && files[selected])
           handlers.onDraft({ filePath: files[selected].path, ...at, body: "" });
+      } else if (key === "e" && files[selected]) {
+        editFile(files[selected]);
       } else if (key === "P") {
         openReviewPicker();
       } else if (key === "a") {
@@ -946,6 +1020,21 @@ function App() {
       />
       {notice && <div className="toast">{notice}</div>}
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
+      {commitPrompt && (
+        <CommitDialog
+          prompt={commitPrompt}
+          onMessage={(message) =>
+            setCommitPrompt((current) =>
+              current && current.busy === null ? { ...current, message } : current,
+            )
+          }
+          onCommit={commitEdit}
+          onKeep={() => {
+            if (commitPrompt.busy === "committing") return;
+            setCommitPrompt(null);
+          }}
+        />
+      )}
       {picker && (
         <Picker
           key={picker.title}
@@ -963,6 +1052,24 @@ function App() {
 }
 
 const EMPTY_NOTES: WebNote[] = [];
+
+/**
+ * Styles Pierre's file header inside its shadow root, so each file opens with a clear band. The
+ * page's theme colors are custom properties, which reach into the shadow root.
+ */
+const FILE_HEADER_CSS = `
+[data-diffs-header] {
+  background: var(--raised);
+  border-bottom: 1px solid var(--border);
+  padding-block: 10px;
+}
+[data-diffs-header] [data-title] {
+  font-family: var(--sans);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--bright);
+}
+`;
 
 /** One open picker: its rows and what picking, previewing and cancelling do. */
 interface PickerState {

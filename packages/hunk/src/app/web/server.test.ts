@@ -165,4 +165,18 @@ describe("webServiceUnit", () => {
     expect(unit).toContain('ExecStart="/home/me/my bin/gunk" "web" "--port" "8000"\n');
     expect(unit).toContain("WantedBy=default.target");
   });
+
+  test("copies PATH and the editor variables, escaping % for systemd", () => {
+    const unit = webServiceUnit(["/bin/gunk"], 7421, {
+      PATH: "/a:/b",
+      EDITOR: "nano",
+      HOME: "/home/me",
+      GUNK_WEB_TERMINAL: "kitty %x",
+    });
+
+    expect(unit).toContain('Environment="PATH=/a:/b"\n');
+    expect(unit).toContain('Environment="EDITOR=nano"\n');
+    expect(unit).toContain('Environment="GUNK_WEB_TERMINAL=kitty %%x"\n');
+    expect(unit).not.toContain("HOME");
+  });
 });

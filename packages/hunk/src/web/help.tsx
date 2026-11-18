@@ -21,6 +21,7 @@ const HELP_GROUPS: { title: string; rows: [keys: string[], does: string][] }[] =
     title: "Review",
     rows: [
       [["V"], "toggle viewed on the selected file"],
+      [["e"], "open the file in your editor at the cursor"],
       [["c"], "add a note on the cursor line"],
       [["v"], "start / end a line selection"],
       [["y"], "copy the selection or the cursor line"],
