@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseCli } from "../cli";
 import { loadWebReview } from "./server";
+import { webServiceUnit } from "./service";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -50,15 +51,31 @@ describe("loadWebReview", () => {
 });
 
 describe("gunk web", () => {
-  test("parses the default and an explicit port", async () => {
-    expect(await parseCli(["bun", "gunk", "web"])).toEqual({ kind: "web-serve", port: 7421 });
-    expect(await parseCli(["bun", "gunk", "web", "--port", "8000"])).toEqual({
+  test("parses serve, start and stop with the default or an explicit port", async () => {
+    const web = (...args: string[]) => parseCli(["bun", "gunk", "web", ...args]);
+    expect(await web()).toEqual({ kind: "web-serve", action: "serve", port: 7421 });
+    expect(await web("--port", "8000")).toEqual({ kind: "web-serve", action: "serve", port: 8000 });
+    expect(await web("start", "--port", "8000")).toEqual({
       kind: "web-serve",
+      action: "start",
       port: 8000,
     });
+    expect(await web("stop")).toEqual({ kind: "web-serve", action: "stop", port: 7421 });
   });
 
-  test("refuses a bad port", async () => {
+  test("refuses a bad port and a port for stop", async () => {
     await expect(parseCli(["bun", "gunk", "web", "--port", "x"])).rejects.toThrow("Usage");
+    await expect(parseCli(["bun", "gunk", "web", "stop", "--port", "8000"])).rejects.toThrow(
+      "Usage",
+    );
+  });
+});
+
+describe("webServiceUnit", () => {
+  test("runs gunk web on the port and quotes each part of the command", () => {
+    const unit = webServiceUnit(["/home/me/my bin/gunk"], 8000);
+
+    expect(unit).toContain('ExecStart="/home/me/my bin/gunk" "web" "--port" "8000"\n');
+    expect(unit).toContain("WantedBy=default.target");
   });
 });

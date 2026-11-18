@@ -59,6 +59,7 @@ export type StartupPlan =
     }
   | {
       kind: "web-serve";
+      action: "serve" | "start" | "stop";
       port: number;
     }
   | {
@@ -376,7 +377,11 @@ export async function prepareStartupPlan(
   }
 
   if (parsedCliInput.kind === "web-serve") {
-    return await finishHeadlessPlan({ kind: "web-serve", port: parsedCliInput.port });
+    return await finishHeadlessPlan({
+      kind: "web-serve",
+      action: parsedCliInput.action,
+      port: parsedCliInput.port,
+    });
   }
 
   if (parsedCliInput.kind === "daemon-serve") {

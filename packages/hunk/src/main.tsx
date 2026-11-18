@@ -48,9 +48,18 @@ async function main() {
   }
 
   if (startupPlan.kind === "web-serve") {
-    const { serveWebViewer } = await import("./app/web/server");
-    await serveWebViewer(startupPlan.port);
-    return;
+    if (startupPlan.action === "serve") {
+      const { serveWebViewer } = await import("./app/web/server");
+      await serveWebViewer(startupPlan.port);
+      return;
+    }
+    const { startWebService, stopWebService } = await import("./app/web/service");
+    writeStdout(
+      startupPlan.action === "start"
+        ? await startWebService(startupPlan.port)
+        : await stopWebService(),
+    );
+    process.exit(0);
   }
 
   if (startupPlan.kind === "daemon-control") {

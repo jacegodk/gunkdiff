@@ -168,9 +168,13 @@ export interface DaemonServeCommandInput {
   kind: "daemon-serve";
 }
 
-/** gunk: `gunk web`: serve the browser diff viewer on loopback. */
+/**
+ * gunk: `gunk web` serves the browser diff viewer on loopback; `start` installs and starts it as
+ * a systemd user service, `stop` stops and removes that service.
+ */
 export interface WebServeCommandInput {
   kind: "web-serve";
+  action: "serve" | "start" | "stop";
   port: number;
 }
 
