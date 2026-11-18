@@ -33,3 +33,11 @@ export interface WebReview {
   /** Saved notes of this worktree and branch; null when the review has no git worktree. */
   notes: WebNote[] | null;
 }
+
+/** gunk: one search hit: the file, the side and line it is on, and the line text. */
+export interface WebSearchHit {
+  path: string;
+  side: "old" | "new";
+  line: number;
+  text: string;
+}

@@ -1,13 +1,21 @@
 /** @jsxImportSource react */
-import { PatchDiff } from "@pierre/diffs/react";
+import { processFile } from "@pierre/diffs";
+import { FileDiff, PatchDiff } from "@pierre/diffs/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { fetchReview, postNotes, postViewed } from "./api";
-import { hunkIndexForLine, stepHunk } from "./hunks";
+import { fetchReview, fetchSearch, fetchSource, postNotes, postViewed } from "./api";
+import { hunkIndexForLine, parseHunkRanges, stepHunk } from "./hunks";
 import { NoteEditor, NoteThread, type NoteDraft } from "./notes";
-import type { WebNote, WebReview, WebReviewFile } from "./types";
+import { EMPTY_SEARCH, SearchBar, type SearchState } from "./search";
+import type { WebNote, WebReview, WebReviewFile, WebSearchHit } from "./types";
 
 type Layout = "split" | "unified";
+
+/** One file's full old and new text; null marks a side the file lacks. */
+interface FileSource {
+  old: string | null;
+  new: string | null;
+}
 
 const params = new URLSearchParams(location.search);
 const repo = params.get("repo") ?? "";
@@ -65,6 +73,8 @@ const FileSection = memo(function FileSection({
   draft,
   handlers,
   canNote,
+  source,
+  hit,
   onSelect,
   onToggleViewed,
 }: {
@@ -78,6 +88,10 @@ const FileSection = memo(function FileSection({
   handlers: NoteHandlers;
   /** False when the review has no git worktree to keep notes for. */
   canNote: boolean;
+  /** Full file text, set while `z` shows the whole file. */
+  source: FileSource | undefined;
+  /** The current search hit, when it is in this file. */
+  hit: WebSearchHit | undefined;
   onSelect: (index: number) => void;
   onToggleViewed: (file: WebReviewFile) => void;
 }) {
@@ -87,6 +101,7 @@ const FileSection = memo(function FileSection({
       theme: "github-dark-dimmed" as const,
       overflow: "scroll" as const,
       enableGutterUtility: canNote,
+      expandUnchanged: source !== undefined,
       onGutterUtilityClick: (range: { start: number; side?: "deletions" | "additions" }) =>
         handlers.onDraft({
           filePath: file.path,
@@ -95,7 +110,18 @@ const FileSection = memo(function FileSection({
           body: "",
         }),
     }),
-    [layout, file.path, handlers, canNote],
+    [layout, file.path, handlers, canNote, source],
+  );
+
+  // With the full text, Pierre shows the unchanged lines between and around the hunks.
+  const wholeFile = useMemo(
+    () =>
+      source &&
+      processFile(file.patch, {
+        oldFile: { name: file.previousPath ?? file.path, contents: source.old ?? "" },
+        newFile: { name: file.path, contents: source.new ?? "" },
+      }),
+    [file.patch, file.path, file.previousPath, source],
   );
 
   // One annotation per noted line, plus the line a new note is being written on.
@@ -145,6 +171,18 @@ const FileSection = memo(function FileSection({
     [notes, draft, handlers],
   );
 
+  const selectedLines = useMemo(
+    () =>
+      hit
+        ? {
+            start: hit.line,
+            end: hit.line,
+            side: hit.side === "old" ? ("deletions" as const) : ("additions" as const),
+          }
+        : null,
+    [hit],
+  );
+
   const folded = viewed || file.isBinary;
   return (
     <section
@@ -165,11 +203,21 @@ const FileSection = memo(function FileSection({
             </button>
           )}
         </div>
+      ) : wholeFile ? (
+        <FileDiff
+          fileDiff={wholeFile}
+          options={options}
+          lineAnnotations={annotations}
+          selectedLines={selectedLines}
+          renderAnnotation={renderAnnotation}
+          disableWorkerPool
+        />
       ) : (
         <PatchDiff
           patch={file.patch}
           options={options}
           lineAnnotations={annotations}
+          selectedLines={selectedLines}
           renderAnnotation={renderAnnotation}
           disableWorkerPool
         />
@@ -199,8 +247,10 @@ function App() {
     readStored("gunk-layout") === "unified" ? "unified" : "split",
   );
   const [draft, setDraft] = useState<NoteDraft | null>(null);
+  const [search, setSearch] = useState<SearchState>(EMPTY_SEARCH);
   const [loadCount, setLoadCount] = useState(0);
   const streamRef = useRef<HTMLDivElement>(null);
+  const [sources, setSources] = useState<ReadonlyMap<string, FileSource>>(new Map());
 
   useEffect(() => {
     if (!repo || !args) {
@@ -209,6 +259,7 @@ function App() {
     }
     fetchReview(repo, args)
       .then((next) => {
+        setSources(new Map());
         setReview(next);
         setError(null);
         document.title = `gunk · ${next.title}`;
@@ -337,9 +388,98 @@ function App() {
     document.getElementById(`file-${index}`)?.scrollIntoView({ block: "start" });
   }, []);
 
+  /** Load one file's full text so it shows whole; a failure shows as a notice. */
+  const showWholeFile = (file: WebReviewFile) =>
+    fetchSource(repo, args, file.path)
+      .then((source) => {
+        setSources((current) => new Map(current).set(file.path, source));
+        return true;
+      })
+      .catch((reason: unknown) => {
+        setNotice(reason instanceof Error ? reason.message : String(reason));
+        return false;
+      });
+
+  /** Show one file whole, or go back to its hunks. */
+  const toggleWholeFile = (file: WebReviewFile) => {
+    if (!sources.has(file.path)) {
+      void showWholeFile(file);
+      return;
+    }
+    setSources((current) => {
+      const next = new Map(current);
+      next.delete(file.path);
+      return next;
+    });
+  };
+
+  /**
+   * Move to one search hit: select its file, show the file whole when the hit lies outside its
+   * hunks, and scroll the hit line to the middle of the stream.
+   */
+  const jumpToHit = async (hits: WebSearchHit[], index: number) => {
+    const hit = hits[index];
+    const fileIndex = files.findIndex((file) => file.path === hit?.path);
+    const file = files[fileIndex];
+    if (!hit || !file) return;
+    setSearch((current) => ({ ...current, index }));
+    setSelected(fileIndex);
+    const inHunk = parseHunkRanges(file.patch).some((range) => {
+      const start = hit.side === "old" ? range.oldStart : range.newStart;
+      const count = hit.side === "old" ? range.oldCount : range.newCount;
+      return hit.line >= start && hit.line < start + count;
+    });
+    if (!inHunk && !sources.has(file.path) && !(await showWholeFile(file))) return;
+    revealLine(fileIndex, hit.side, hit.line);
+  };
+
+  const runSearch = () => {
+    const { query, scope } = search;
+    if (!query.trim()) return;
+    setSearch((current) => ({ ...current, open: false, busy: true }));
+    fetchSearch(repo, args, query.trim(), scope)
+      .then(({ hits, truncated }) => {
+        setSearch((current) => ({ ...current, hits, truncated, busy: false, searched: true }));
+        if (hits.length > 0) void jumpToHit(hits, 0);
+      })
+      .catch((reason: unknown) => {
+        setSearch((current) => ({ ...current, busy: false }));
+        setNotice(reason instanceof Error ? reason.message : String(reason));
+      });
+  };
+
+  // The selected file follows scrolling: the file at the top of the stream is the current one.
+  useEffect(() => {
+    const stream = streamRef.current;
+    if (!stream) return;
+    let frame = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const top = stream.getBoundingClientRect().top + 90;
+        const sections = stream.querySelectorAll<HTMLElement>("section.file");
+        for (const section of Array.from(sections)) {
+          if (section.getBoundingClientRect().bottom > top) {
+            setSelected(Number(section.dataset.index));
+            return;
+          }
+        }
+      });
+    };
+    stream.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      stream.removeEventListener("scroll", onScroll);
+    };
+  }, []);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key === "Escape" && !search.open && search.hits.length > 0) {
+        setSearch((current) => ({ ...EMPTY_SEARCH, scope: current.scope }));
+        return;
+      }
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)
         return;
       if ((event.key === "]" || event.key === "[") && streamRef.current) {
@@ -351,6 +491,14 @@ function App() {
         setLayout(next);
       } else if (event.key === "v" && files[selected]) {
         toggleViewed(files[selected]);
+      } else if (event.key === "/") {
+        setSearch((current) => ({ ...current, open: true }));
+      } else if ((event.key === "n" || event.key === "N") && search.hits.length > 0) {
+        const step = event.key === "n" ? 1 : -1;
+        const count = search.hits.length;
+        void jumpToHit(search.hits, (search.index + step + count) % count);
+      } else if (event.key === "z" && files[selected]) {
+        toggleWholeFile(files[selected]);
       } else if (event.key === "r") {
         setLoadCount((count) => count + 1);
       } else {
@@ -362,6 +510,7 @@ function App() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  const currentHit = search.hits[search.index];
   const viewedCount = review ? files.filter((file) => isViewed(review, file)).length : 0;
 
   return (
@@ -376,7 +525,8 @@ function App() {
         )}
         <span className="keys">
           <kbd>[</kbd>
-          <kbd>]</kbd> hunk <kbd>v</kbd> viewed <kbd>s</kbd> {layout} <kbd>r</kbd> reload
+          <kbd>]</kbd> hunk <kbd>v</kbd> viewed <kbd>z</kbd> whole file <kbd>/</kbd> search{" "}
+          <kbd>s</kbd> {layout} <kbd>r</kbd> reload
         </span>
       </header>
       <nav className="sidebar" aria-label="Files">
@@ -427,16 +577,51 @@ function App() {
             draft={draft?.filePath === file.path ? draft : null}
             handlers={handlers}
             canNote={review?.notes !== null}
+            source={sources.get(file.path)}
+            hit={currentHit?.path === file.path ? currentHit : undefined}
             onSelect={setSelected}
             onToggleViewed={toggleViewed}
           />
         ))}
       </main>
+      <SearchBar
+        search={search}
+        onQuery={(query) => setSearch((current) => ({ ...current, query, searched: false }))}
+        onToggleScope={() =>
+          setSearch((current) => ({
+            ...current,
+            scope: current.scope === "source" ? "diff" : "source",
+            searched: false,
+          }))
+        }
+        onSubmit={runSearch}
+        onClose={() => setSearch((current) => ({ ...current, open: false }))}
+      />
       {notice && <div className="toast">{notice}</div>}
     </div>
   );
 }
 
 const EMPTY_NOTES: WebNote[] = [];
+
+/**
+ * Scroll one line of one file to the middle of the stream. Pierre renders after React commits,
+ * so this retries for a few frames until the line exists.
+ */
+function revealLine(fileIndex: number, side: "old" | "new", line: number, triesLeft = 30) {
+  const section = document.getElementById(`file-${fileIndex}`);
+  const root = section?.querySelector("diffs-container")?.shadowRoot;
+  const column = side === "old" ? "deletions" : "additions";
+  const element =
+    root?.querySelector(`[data-${column}] [data-column-number="${line}"]`) ??
+    root?.querySelector(`[data-column-number="${line}"]`);
+  if (element) {
+    element.scrollIntoView({ block: "center" });
+  } else if (triesLeft > 0) {
+    requestAnimationFrame(() => revealLine(fileIndex, side, line, triesLeft - 1));
+  } else {
+    section?.scrollIntoView({ block: "start" });
+  }
+}
 
 createRoot(document.getElementById("root")!).render(<App />);

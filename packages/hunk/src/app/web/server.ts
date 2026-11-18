@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
 import { isGitWorktree, resolveGitBranch } from "@hunk/git";
 import { loadAppBootstrap } from "../../core/changeset/loaders";
+import type { DiffFile } from "../../core/changeset/model";
 import type { SavedNoteChange } from "../../core/review/savedNotes";
 import { resolveCanonicalPath } from "../../core/run/paths";
 import { hashPatch } from "../../extensions/default/viewed/src/patchHash";
@@ -12,7 +13,7 @@ import {
   writeRepoFiles,
 } from "../../extensions/default/viewed/src/viewedFile";
 import page from "../../web/index.html";
-import type { WebReview } from "../../web/types";
+import type { WebReview, WebSearchHit } from "../../web/types";
 import { parseCli } from "../cli";
 import {
   mergeSavedNotes,
@@ -23,6 +24,20 @@ import {
 import { getBundledVcsCatalog } from "../vcsCatalog";
 
 const REVIEW_KINDS = new Set(["vcs", "show", "stash-show"]);
+
+/** How many loaded reviews keep their files in memory for `/api/source`. */
+const KEPT_REVIEWS = 8;
+/** The files of recently loaded reviews by `repo\nargs`, oldest first. */
+const keptReviewFiles = new Map<string, DiffFile[]>();
+
+/** Remember one review's files, dropping the oldest review past KEPT_REVIEWS. */
+function keepReviewFiles(key: string, files: DiffFile[]) {
+  keptReviewFiles.delete(key);
+  keptReviewFiles.set(key, files);
+  if (keptReviewFiles.size > KEPT_REVIEWS) {
+    keptReviewFiles.delete(keptReviewFiles.keys().next().value!);
+  }
+}
 
 /** Check that `repo` names an existing directory by its absolute path, and return it canonical. */
 function requireRepo(repo: string) {
@@ -64,6 +79,7 @@ export async function loadWebReview(repoParam: string, args: string): Promise<We
     cwd: repo,
     vcsCatalog: getBundledVcsCatalog(),
   });
+  keepReviewFiles(`${repo}\n${args}`, bootstrap.changeset.files);
   const notes = notesTarget(repo);
   return {
     title: bootstrap.changeset.title,
@@ -80,6 +96,91 @@ export async function loadWebReview(repoParam: string, args: string): Promise<We
     viewed: readRepoFiles(viewedFilePath(), repo, () => {}),
     notes: notes ? readSavedNotes(notes.filePath) : null,
   };
+}
+
+/**
+ * Read the full old and new text of one file of a loaded review, so the page can show context
+ * beyond the hunks. A side that does not exist (an added or deleted file) reads as null. The
+ * review must be loaded first; a review that dropped out of memory asks for a reload.
+ */
+export async function loadWebSource(repoParam: string, args: string, path: string) {
+  const repo = requireRepo(repoParam);
+  const files = keptReviewFiles.get(`${repo}\n${args}`);
+  if (!files) throw new Error("This review is no longer loaded; press r to reload it.");
+  const fetcher = files.find((file) => file.path === path)?.sourceFetcher;
+  if (!fetcher) throw new Error(`No source text for ${path}.`);
+  const [oldText, newText] = await Promise.all([
+    fetcher.getFullText("old"),
+    fetcher.getFullText("new"),
+  ]);
+  return { old: oldText, new: newText };
+}
+
+/** Most hits one search returns; the page says when it stopped there. */
+const MAX_SEARCH_HITS = 2000;
+
+/** List the lines of one patch with the side and line number each one shows at. */
+function patchLines(patch: string) {
+  const lines: { side: "old" | "new"; line: number; text: string }[] = [];
+  let oldLine = 0;
+  let newLine = 0;
+  let inHunk = false;
+  for (const raw of patch.split("\n")) {
+    const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
+    if (header) {
+      oldLine = Number(header[1]);
+      newLine = Number(header[2]);
+      inHunk = true;
+    } else if (!inHunk || raw.startsWith("\\")) {
+      continue;
+    } else if (raw.startsWith("-")) {
+      lines.push({ side: "old", line: oldLine++, text: raw.slice(1) });
+    } else if (raw.startsWith("+")) {
+      lines.push({ side: "new", line: newLine++, text: raw.slice(1) });
+    } else {
+      lines.push({ side: "new", line: newLine++, text: raw.slice(1) });
+      oldLine++;
+    }
+  }
+  return lines;
+}
+
+/**
+ * gunk: find `query` (case-insensitive) in a loaded review, as the TUI search does. The "diff"
+ * scope reads only the patch lines; the "source" scope reads each file's whole new text (the old
+ * text for a deleted file), so it also finds lines outside the hunks.
+ */
+export async function searchWebReview(
+  repoParam: string,
+  args: string,
+  query: string,
+  scope: "source" | "diff",
+) {
+  const repo = requireRepo(repoParam);
+  const files = keptReviewFiles.get(`${repo}\n${args}`);
+  if (!files) throw new Error("This review is no longer loaded; press r to reload it.");
+  const needle = query.toLowerCase();
+  const hits: WebSearchHit[] = [];
+  if (!needle) return { hits, truncated: false };
+  for (const file of files) {
+    if (file.isBinary) continue;
+    let lines = patchLines(file.patch);
+    if (scope === "source" && file.sourceFetcher) {
+      const newText = await file.sourceFetcher.getFullText("new").catch(() => null);
+      const side = newText === null ? "old" : "new";
+      const text =
+        newText ?? (await file.sourceFetcher.getFullText("old").catch(() => null)) ?? null;
+      if (text !== null) {
+        lines = text.split("\n").map((line, index) => ({ side, line: index + 1, text: line }));
+      }
+    }
+    for (const line of lines) {
+      if (!line.text.toLowerCase().includes(needle)) continue;
+      hits.push({ path: file.path, ...line });
+      if (hits.length >= MAX_SEARCH_HITS) return { hits, truncated: true };
+    }
+  }
+  return { hits, truncated: false };
 }
 
 /** Mark `path` viewed at `hash`, or clear its mark when `hash` is null. */
@@ -151,6 +252,31 @@ export async function serveWebViewer(port: number) {
             await loadWebReview(
               url.searchParams.get("repo") ?? "",
               url.searchParams.get("args") ?? "",
+            ),
+          );
+        }),
+      },
+      "/api/source": {
+        GET: api(false, async (request) => {
+          const url = new URL(request.url);
+          return Response.json(
+            await loadWebSource(
+              url.searchParams.get("repo") ?? "",
+              url.searchParams.get("args") ?? "",
+              url.searchParams.get("path") ?? "",
+            ),
+          );
+        }),
+      },
+      "/api/search": {
+        GET: api(false, async (request) => {
+          const url = new URL(request.url);
+          return Response.json(
+            await searchWebReview(
+              url.searchParams.get("repo") ?? "",
+              url.searchParams.get("args") ?? "",
+              url.searchParams.get("q") ?? "",
+              url.searchParams.get("scope") === "diff" ? "diff" : "source",
             ),
           );
         }),
