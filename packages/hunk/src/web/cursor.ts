@@ -15,23 +15,35 @@ export function fileRoot(fileIndex: number) {
 }
 
 /**
- * List the visible rows of one file top to bottom. In split view a changed row has an old and a
- * new half at one height; the cursor takes the new half, as the TUI does.
+ * List the visible rows of one file top to bottom. Pierre gives each row a `data-line-index`
+ * ("unified,split") that both halves of a split row share; rows sort by the index of the shown
+ * layout. A split row with an old and a new half takes the new half, as the TUI does.
  */
 export function fileRows(fileIndex: number): CursorRow[] {
   const root = fileRoot(fileIndex);
   if (!root) return [];
-  const byTop = new Map<number, CursorRow>();
+  const split = root.querySelector('[data-diff-type="split"]') !== null;
+  const byRow = new Map<number, CursorRow>();
   for (const element of Array.from(
-    root.querySelectorAll<HTMLElement>("[data-content] > [data-line]"),
+    root.querySelectorAll<HTMLElement>("[data-content] > [data-line][data-line-index]"),
   )) {
-    const top = Math.round(element.getBoundingClientRect().top);
-    const side = element.dataset.lineType === "change-deletion" ? "old" : "new";
+    const [unified, splitRow] = (element.dataset.lineIndex ?? "").split(",").map(Number);
+    const key = split ? splitRow : unified;
+    if (key === undefined || Number.isNaN(key)) continue;
+    // In split view the column names the side (a context line on the left carries its old line
+    // number); unified view has one column, where only removed lines are old.
+    const side = split
+      ? element.closest("[data-deletions]")
+        ? "old"
+        : "new"
+      : element.dataset.lineType === "change-deletion"
+        ? "old"
+        : "new";
     const row = { fileIndex, side, line: Number(element.dataset.line), element } as const;
-    const held = byTop.get(top);
-    if (!held || (held.side === "old" && side === "new")) byTop.set(top, row);
+    const held = byRow.get(key);
+    if (!held || (held.side === "old" && side === "new")) byRow.set(key, row);
   }
-  return [...byTop.entries()].sort(([a], [b]) => a - b).map(([, row]) => row);
+  return [...byRow.entries()].sort(([a], [b]) => a - b).map(([, row]) => row);
 }
 
 /** Find the row the cursor stands on, or null when that row is not rendered. */

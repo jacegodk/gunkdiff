@@ -733,7 +733,8 @@ function App() {
     const onScroll = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const top = stream.getBoundingClientRect().top + 90;
+        // Just below the stream top, so a folded (viewed) file scrolled there counts too.
+        const top = stream.getBoundingClientRect().top + 24;
         const sections = stream.querySelectorAll<HTMLElement>("section.file");
         for (const section of Array.from(sections)) {
           if (section.getBoundingClientRect().bottom > top) {
