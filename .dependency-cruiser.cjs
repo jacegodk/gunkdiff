@@ -27,6 +27,8 @@ const UI_SESSION_ADAPTERS = [
 const PRODUCTION_ENTRY_POINTS = [
   "^packages/hunk/src/main\\.tsx$",
   "^packages/hunk/src/highlightWorkerEntry\\.ts$",
+  // gunk: the `gunk web` page script; app/web/server.ts reaches it through index.html.
+  "^packages/hunk/src/web/main\\.tsx$",
   // Account for Pierre's shiki/wasm alias from untraversed node_modules and its ambient asset types.
   "^packages/hunk/src/lib/shikiWasm\\.ts$",
   "^packages/hunk/src/lib/shikiWasmAssets\\.d\\.ts$",

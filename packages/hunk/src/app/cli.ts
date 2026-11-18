@@ -1226,6 +1226,7 @@ function requireReloadableCliInput(input: ParsedCliInput): CliInput {
     input.kind === "help" ||
     input.kind === "pager" ||
     input.kind === "daemon-serve" ||
+    input.kind === "web-serve" ||
     input.kind === "daemon-status" ||
     input.kind === "daemon-restart" ||
     input.kind === "markup-render" ||
@@ -2245,6 +2246,30 @@ async function parseDaemonCommand(tokens: string[]): Promise<ParsedCliInput> {
   };
 }
 
+/** gunk: parse `gunk web [--port <port>]`. */
+function parseWebCommand(tokens: string[]): ParsedCliInput {
+  if (tokens.includes("--help") || tokens.includes("-h")) {
+    return {
+      kind: "help",
+      text:
+        [
+          "Usage: gunk web [--port <port>]",
+          "",
+          "Serve the browser diff viewer on 127.0.0.1 (default port 7421). Open a review with",
+          "  http://127.0.0.1:7421/?repo=<worktree>&args=diff+origin/main+HEAD",
+          "where args is a gunk diff, show or stash show command.",
+        ].join("\n") + "\n",
+    };
+  }
+  const [flag, value, ...extra] = tokens;
+  if (flag === undefined) return { kind: "web-serve", port: 7421 };
+  const port = Number(value);
+  if (flag !== "--port" || !Number.isInteger(port) || port < 1 || port > 65535 || extra.length) {
+    throw new Error("Usage: gunk web [--port <port>]");
+  }
+  return { kind: "web-serve", port };
+}
+
 /** Parse `hunk stash show` as a full-UI stash review command. */
 async function parseStashCommand(
   tokens: string[],
@@ -2452,6 +2477,8 @@ export async function parseCli(argv: string[]): Promise<ParsedCliInput> {
     case "daemon":
     case "mcp":
       return parseDaemonCommand(rest);
+    case "web":
+      return parseWebCommand(rest);
     default:
       if (!isValidExtensionCliCommandName(commandName)) {
         throw new Error(`Unknown command: ${commandName}`);

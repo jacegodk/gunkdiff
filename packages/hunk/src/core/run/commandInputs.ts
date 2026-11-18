@@ -168,6 +168,12 @@ export interface DaemonServeCommandInput {
   kind: "daemon-serve";
 }
 
+/** gunk: `gunk web`: serve the browser diff viewer on loopback. */
+export interface WebServeCommandInput {
+  kind: "web-serve";
+  port: number;
+}
+
 /** `hunk daemon status`: report the running daemon's build and attached windows. */
 export interface DaemonStatusCommandInput {
   kind: "daemon-status";
@@ -443,6 +449,7 @@ export type ParsedCliInput =
   | HelpCommandInput
   | PagerCommandInput
   | DaemonServeCommandInput
+  | WebServeCommandInput
   | DaemonControlCommandInput
   | SessionCommandInput
   | MarkupRenderCommandInput

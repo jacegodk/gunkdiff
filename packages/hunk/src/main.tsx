@@ -47,6 +47,12 @@ async function main() {
     return;
   }
 
+  if (startupPlan.kind === "web-serve") {
+    const { serveWebViewer } = await import("./app/web/server");
+    await serveWebViewer(startupPlan.port);
+    return;
+  }
+
   if (startupPlan.kind === "daemon-control") {
     const { runDaemonControlCommand } = await import("./session/agent/daemonCommands");
     process.exit(
