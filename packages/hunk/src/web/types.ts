@@ -9,6 +9,25 @@ export interface WebReviewFile {
   additions: number;
   deletions: number;
   isBinary: boolean;
+  /** Agent notes from `--agent-context`, or null when the review has none for this file. */
+  agent: WebAgentContext | null;
+}
+
+/** gunk: one agent-authored note, hung from the first line of its range. */
+export interface WebAgentNote {
+  title?: string;
+  summary: string;
+  rationale?: string;
+  author?: string;
+  confidence?: "low" | "medium" | "high";
+  /** The line the note hangs from; null for a note on the whole file. */
+  at: { side: "old" | "new"; line: number } | null;
+}
+
+/** gunk: the agent context of one file. */
+export interface WebAgentContext {
+  summary?: string;
+  notes: WebAgentNote[];
 }
 
 /** gunk: one saved note, in the notes file format the TUI writes. */
@@ -47,6 +66,8 @@ export interface WebPreferences {
   mode: "auto" | "split" | "unified";
   lineNumbers: boolean;
   wrapLines: boolean;
+  /** Show agent notes at start (`agent_notes`); `a` toggles them. */
+  agentNotes: boolean;
 }
 
 /** gunk: one search hit: the file, the side and line it is on, and the line text. */

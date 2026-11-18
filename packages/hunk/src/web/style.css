@@ -278,3 +278,8 @@ button {
 .help-row { display: flex; gap: 12px; align-items: baseline; padding: 2px 0; }
 .help-keys { display: flex; gap: 4px; min-width: 96px; }
 .dialog-foot { margin-top: 14px; color: var(--muted); font-size: 12px; }
+
+.note-card.agent { border-left-color: var(--accent); }
+.badge.agent { color: var(--accent); }
+.note-title { font-weight: 600; margin-top: 4px; }
+.agent-banner { display: grid; gap: 6px; margin-bottom: 6px; }

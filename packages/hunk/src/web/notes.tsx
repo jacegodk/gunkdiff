@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { useEffect, useRef, useState } from "react";
-import type { WebNote } from "./types";
+import type { WebAgentNote, WebNote } from "./types";
 
 /** gunk: where a note editor is open: a new note on a line, a reply, or an edit. */
 export interface NoteDraft {
@@ -134,6 +134,22 @@ export function NoteThread({
       {card(root, false)}
       {replies.map((reply) => card(reply, true))}
       {editorFor((candidate) => candidate.parentId === root.id && !candidate.noteId)}
+    </div>
+  );
+}
+
+/** gunk: one agent note, read-only, styled apart from the reviewer's own notes. */
+export function AgentCard({ note }: { note: WebAgentNote }) {
+  return (
+    <div className="note-card agent">
+      <div className="note-meta">
+        <span className="badge agent">agent</span>
+        {note.author && <span>{note.author}</span>}
+        {note.confidence && <span>{note.confidence} confidence</span>}
+      </div>
+      {note.title && <div className="note-title">{note.title}</div>}
+      <div className="note-body">{note.summary}</div>
+      {note.rationale && <div className="note-body muted">{note.rationale}</div>}
     </div>
   );
 }

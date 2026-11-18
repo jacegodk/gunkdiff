@@ -14,9 +14,16 @@ import {
 } from "./cursor";
 import { hunkIndexForLine, parseHunkRanges, stepHunk } from "./hunks";
 import { HelpDialog } from "./help";
-import { NoteEditor, NoteThread, type NoteDraft } from "./notes";
+import { AgentCard, NoteEditor, NoteThread, type NoteDraft } from "./notes";
 import { EMPTY_SEARCH, SearchBar, type SearchState } from "./search";
-import type { WebNote, WebPreferences, WebReview, WebReviewFile, WebSearchHit } from "./types";
+import type {
+  WebAgentNote,
+  WebNote,
+  WebPreferences,
+  WebReview,
+  WebReviewFile,
+  WebSearchHit,
+} from "./types";
 
 type Layout = "split" | "unified";
 
@@ -46,8 +53,9 @@ interface NoteHandlers {
   onToggleHandled: (note: WebNote) => void;
 }
 
-/** What one Pierre line annotation carries: the note threads and an open new-note editor. */
+/** What one Pierre line annotation carries: agent notes, note threads and a new-note editor. */
 interface LineSlot {
+  agent: WebAgentNote[];
   roots: WebNote[];
   newDraft: NoteDraft | null;
 }
@@ -69,6 +77,7 @@ const FileSection = memo(function FileSection({
   canNote,
   source,
   selection,
+  showAgent,
   onLine,
   onSelect,
   onToggleViewed,
@@ -88,6 +97,8 @@ const FileSection = memo(function FileSection({
   source: FileSource | undefined;
   /** The cursor line or visual selection, when it is in this file. */
   selection: LineSelection | null;
+  /** Show this file's agent notes (`a`). */
+  showAgent: boolean;
   /** A click on a line moves the cursor there. */
   onLine: (fileIndex: number, side: "old" | "new", line: number) => void;
   onSelect: (index: number) => void;
@@ -133,12 +144,17 @@ const FileSection = memo(function FileSection({
       const key = `${side}:${line}`;
       let entry = slots.get(key);
       if (!entry) {
-        entry = { side, line, slot: { roots: [], newDraft: null } };
+        entry = { side, line, slot: { agent: [], roots: [], newDraft: null } };
         slots.set(key, entry);
       }
       return entry.slot;
     };
     for (const note of notes) if (!note.parentId) slotAt(note.side, note.line).roots.push(note);
+    if (showAgent) {
+      for (const note of file.agent?.notes ?? []) {
+        if (note.at) slotAt(note.at.side, note.at.line).agent.push(note);
+      }
+    }
     if (draft && draft.filePath === file.path && !draft.parentId && !draft.noteId) {
       slotAt(draft.side, draft.line).newDraft = draft;
     }
@@ -147,11 +163,14 @@ const FileSection = memo(function FileSection({
       lineNumber: line,
       metadata: slot,
     }));
-  }, [notes, draft, file.path]);
+  }, [notes, draft, file.path, file.agent, showAgent]);
 
   const renderAnnotation = useCallback(
     (annotation: { metadata: LineSlot }) => (
       <div className="note-slot">
+        {annotation.metadata.agent.map((note, index) => (
+          <AgentCard key={`agent-${index}`} note={note} />
+        ))}
         {annotation.metadata.roots.map((root) => (
           <NoteThread
             key={root.id}
@@ -195,7 +214,19 @@ const FileSection = memo(function FileSection({
             </button>
           )}
         </div>
-      ) : wholeFile ? (
+      ) : null}
+      {!folded &&
+        showAgent &&
+        file.agent &&
+        fileAgentNotes(file).length + (file.agent.summary ? 1 : 0) > 0 && (
+          <div className="agent-banner">
+            {file.agent.summary && <div className="note-body">{file.agent.summary}</div>}
+            {fileAgentNotes(file).map((note, index) => (
+              <AgentCard key={index} note={note} />
+            ))}
+          </div>
+        )}
+      {folded ? null : wholeFile ? (
         <FileDiff
           fileDiff={wholeFile}
           options={options}
@@ -244,6 +275,9 @@ function App() {
   const [cursor, setCursor] = useState<Cursor | null>(null);
   // The other end of a `v` selection; the cursor is the moving end.
   const [anchor, setAnchor] = useState<Cursor | null>(null);
+  // `a` toggles agent notes for this page; config.toml's agent_notes sets the start.
+  const [agentChoice, setAgentChoice] = useState<boolean | null>(null);
+  const [singleFile, setSingleFile] = useState(false);
   const [draft, setDraft] = useState<NoteDraft | null>(null);
   const [search, setSearch] = useState<SearchState>(EMPTY_SEARCH);
   const [loadCount, setLoadCount] = useState(0);
@@ -281,6 +315,7 @@ function App() {
 
   const prefs = review?.preferences ?? DEFAULT_PREFERENCES;
   const mode = layoutChoice ?? prefs.mode;
+  const showAgent = agentChoice ?? prefs.agentNotes;
   const layout: Layout = mode === "auto" ? (wide ? "split" : "unified") : mode;
 
   // Page chrome takes its colors from the same theme as the diff.
@@ -556,6 +591,11 @@ function App() {
         setHelpOpen(false);
         return;
       }
+      if (event.key === "Escape" && singleFile && !anchor && search.hits.length === 0) {
+        setSingleFile(false);
+        requestAnimationFrame(() => selectFile(selected));
+        return;
+      }
       if (event.key === "Escape" && !search.open && search.hits.length > 0) {
         setSearch((current) => ({ ...EMPTY_SEARCH, scope: current.scope }));
         return;
@@ -632,6 +672,11 @@ function App() {
         setAnchor(null);
         if (at && files[selected])
           handlers.onDraft({ filePath: files[selected].path, ...at, body: "" });
+      } else if (key === "a") {
+        setAgentChoice(!showAgent);
+      } else if (key === "o") {
+        setSingleFile(!singleFile);
+        requestAnimationFrame(() => selectFile(selected));
       } else if (key === "H") {
         setHideHandled((hidden) => !hidden);
       } else if (key === "x" && files[selected] && !files[selected].isBinary) {
@@ -685,6 +730,7 @@ function App() {
           </span>
         )}
         {hideHandled && <span className="muted">handled notes hidden</span>}
+        {singleFile && <span className="muted">single file · esc exits</span>}
         <span className="keys">
           <kbd>[</kbd>
           <kbd>]</kbd> hunk <kbd>V</kbd> viewed <kbd>/</kbd> search <kbd>?</kbd> help
@@ -748,26 +794,29 @@ function App() {
         {review?.notes === null && (
           <div className="message">This review has no git worktree, so notes are off.</div>
         )}
-        {files.map((file, index) => (
-          <FileSection
-            key={file.id}
-            file={file}
-            index={index}
-            selected={index === selected}
-            viewed={review !== null && isViewed(review, file)}
-            layout={layout}
-            prefs={prefs}
-            notes={notesByFile.get(file.path) ?? EMPTY_NOTES}
-            draft={draft?.filePath === file.path ? draft : null}
-            handlers={handlers}
-            canNote={review?.notes !== null}
-            source={sources.get(file.path)}
-            selection={selectionFor(index, cursor, anchor)}
-            onLine={onLine}
-            onSelect={setSelected}
-            onToggleViewed={toggleViewed}
-          />
-        ))}
+        {files.map((file, index) =>
+          singleFile && index !== selected ? null : (
+            <FileSection
+              key={file.id}
+              file={file}
+              index={index}
+              selected={index === selected}
+              viewed={review !== null && isViewed(review, file)}
+              layout={layout}
+              prefs={prefs}
+              notes={notesByFile.get(file.path) ?? EMPTY_NOTES}
+              draft={draft?.filePath === file.path ? draft : null}
+              handlers={handlers}
+              canNote={review?.notes !== null}
+              source={sources.get(file.path)}
+              selection={selectionFor(index, cursor, anchor)}
+              showAgent={showAgent}
+              onLine={onLine}
+              onSelect={setSelected}
+              onToggleViewed={toggleViewed}
+            />
+          ),
+        )}
       </main>
       <SearchBar
         search={search}
@@ -789,6 +838,11 @@ function App() {
 }
 
 const EMPTY_NOTES: WebNote[] = [];
+
+/** The agent notes of one file that name no line: they show above the file's diff. */
+function fileAgentNotes(file: WebReviewFile) {
+  return (file.agent?.notes ?? []).filter((note) => note.at === null);
+}
 
 /** Unchanged lines one `x` (or one expand click) shows, as in the TUI. */
 const EXPAND_STEP = 10;
@@ -841,6 +895,7 @@ const DEFAULT_PREFERENCES: WebPreferences = {
   mode: "auto",
   lineNumbers: true,
   wrapLines: false,
+  agentNotes: true,
 };
 
 /** True when every character of `query` appears in `path` in order, ignoring case. */

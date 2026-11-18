@@ -25,6 +25,8 @@ const HELP_GROUPS: { title: string; rows: [keys: string[], does: string][] }[] =
       [["v"], "start / end a line selection"],
       [["y"], "copy the selection or the cursor line"],
       [["H"], "hide / show handled notes"],
+      [["a"], "hide / show agent notes"],
+      [["o"], "single-file mode (esc exits)"],
       [["z", "F"], "show the selected file whole"],
       [["A"], "show every file whole"],
       [["x"], "show 10 more unchanged lines around the hunk"],

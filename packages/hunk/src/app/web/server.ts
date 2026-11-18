@@ -98,6 +98,7 @@ async function webPreferences(options: CommonOptions): Promise<WebPreferences> {
     mode: options.mode ?? "auto",
     lineNumbers: options.lineNumbers ?? true,
     wrapLines: options.wrapLines ?? false,
+    agentNotes: options.agentNotes ?? true,
   };
 }
 
@@ -135,6 +136,23 @@ export async function loadWebReview(repoParam: string, args: string): Promise<We
       additions: file.stats.additions,
       deletions: file.stats.deletions,
       isBinary: file.isBinary ?? false,
+      agent: file.agent
+        ? {
+            summary: file.agent.summary,
+            notes: file.agent.annotations.map((note) => ({
+              title: note.title,
+              summary: note.summary,
+              rationale: note.rationale,
+              author: note.author,
+              confidence: note.confidence,
+              at: note.newRange
+                ? { side: "new" as const, line: note.newRange[0] }
+                : note.oldRange
+                  ? { side: "old" as const, line: note.oldRange[0] }
+                  : null,
+            })),
+          }
+        : null,
     })),
     viewed: readRepoFiles(viewedFilePath(), repo, () => {}),
     notes: notes ? readSavedNotes(notes.filePath) : null,
