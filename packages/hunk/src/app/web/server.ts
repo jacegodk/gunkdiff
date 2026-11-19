@@ -60,6 +60,7 @@ async function webPreferences(options: CommonOptions): Promise<WebPreferences> {
     mode: options.mode ?? "auto",
     lineNumbers: options.lineNumbers ?? true,
     wrapLines: options.wrapLines ?? false,
+    hunkHeaders: options.hunkHeaders ?? true,
     agentNotes: options.agentNotes ?? true,
   };
 }

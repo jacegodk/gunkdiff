@@ -126,6 +126,7 @@ const FileSection = memo(function FileSection({
       theme: prefs.theme as "github-dark-dimmed",
       overflow: prefs.wrapLines ? ("wrap" as const) : ("scroll" as const),
       disableLineNumbers: !prefs.lineNumbers,
+      hunkSeparators: prefs.hunkHeaders ? ("line-info" as const) : ("simple" as const),
       unsafeCSS: FILE_HEADER_CSS,
       enableGutterUtility: canNote,
       expandUnchanged: source?.whole === true,
@@ -295,6 +296,13 @@ function App() {
   // `a` toggles agent notes for this page; config.toml's agent_notes sets the start.
   const [agentChoice, setAgentChoice] = useState<boolean | null>(null);
   const [singleFile, setSingleFile] = useState(false);
+  // `w`, `l` and `m` toggle wrap, line numbers and hunk headers for this page, as in the TUI.
+  const [viewOverride, setViewOverride] = useState<
+    Partial<Pick<WebPreferences, "wrapLines" | "lineNumbers" | "hunkHeaders">>
+  >({});
+  // `s` hides the file sidebar; `T` hides my notes.
+  const [showFiles, setShowFiles] = useState(true);
+  const [hideMine, setHideMine] = useState(false);
   // ctrl+t picks a theme for this page; it previews while the picker moves.
   const [themeOverride, setThemeOverride] = useState<Pick<
     WebPreferences,
@@ -339,8 +347,8 @@ function App() {
 
   const basePrefs = review?.preferences ?? DEFAULT_PREFERENCES;
   const prefs = useMemo(
-    () => (themeOverride ? { ...basePrefs, ...themeOverride } : basePrefs),
-    [basePrefs, themeOverride],
+    () => ({ ...basePrefs, ...themeOverride, ...viewOverride }),
+    [basePrefs, themeOverride, viewOverride],
   );
   const mode = layoutChoice ?? prefs.mode;
   const showAgent = agentChoice ?? prefs.agentNotes;
@@ -464,12 +472,12 @@ function App() {
         ? (review?.notes ?? []).filter((note) => note.handled).map((note) => note.id)
         : [],
     );
-    for (const note of review?.notes ?? []) {
+    for (const note of hideMine ? [] : (review?.notes ?? [])) {
       if (hidden.has(note.id) || (note.parentId && hidden.has(note.parentId))) continue;
       byFile.set(note.filePath, [...(byFile.get(note.filePath) ?? []), note]);
     }
     return byFile;
-  }, [review?.notes, hideHandled]);
+  }, [review?.notes, hideHandled, hideMine]);
 
   /** Root notes in stream order: by file, then line. */
   const noteStops = useMemo(() => {
@@ -481,6 +489,16 @@ function App() {
     });
     return stops;
   }, [files, notesByFile]);
+
+  /** The note `E` `R` `D` `h` act on: the one on the cursor line, else the last `{` `}` stop. */
+  const activeNote = () => {
+    const path = cursor && files[cursor.fileIndex]?.path;
+    const atCursor = noteStops.find(
+      ({ note }) =>
+        note.filePath === path && note.side === cursor?.side && note.line === cursor?.line,
+    );
+    return (atCursor ?? noteStops[noteIndexRef.current])?.note;
+  };
 
   const onLine = useCallback((fileIndex: number, side: "old" | "new", line: number) => {
     setCursor({ fileIndex, side, line });
@@ -770,6 +788,32 @@ function App() {
         setSearch((current) => ({ ...current, open: true }));
         return;
       }
+      const stream = streamRef.current;
+      const ctrlOnly = event.ctrlKey && !event.metaKey && !event.altKey;
+      const inField =
+        event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
+      if (ctrlOnly && (event.key === "d" || event.key === "u") && stream && !inField) {
+        event.preventDefault();
+        stream.scrollBy({ top: ((event.key === "d" ? 1 : -1) * stream.clientHeight) / 2 });
+        return;
+      }
+      // ctrl+n cannot be caught in a browser, so F3 is the next-hit key here.
+      const hitStep =
+        event.key === "F3"
+          ? event.shiftKey
+            ? -1
+            : 1
+          : ctrlOnly && event.key === "p"
+            ? -1
+            : event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "f"
+              ? -1
+              : 0;
+      if (hitStep !== 0) {
+        event.preventDefault();
+        const count = search.hits.length;
+        if (count > 0) void jumpToHit(search.hits, (search.index + hitStep + count) % count);
+        return;
+      }
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (event.key === "Escape" && helpOpen) {
         setHelpOpen(false);
@@ -784,9 +828,7 @@ function App() {
         setSearch((current) => ({ ...EMPTY_SEARCH, scope: current.scope }));
         return;
       }
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)
-        return;
-      const stream = streamRef.current;
+      if (inField) return;
       const key = event.key;
       if ((key === "]" || key === "[") && stream) {
         const fileIndex = stepHunk(stream, key === "]" ? 1 : -1);
@@ -843,8 +885,30 @@ function App() {
         stream.scrollTo({ top: stream.scrollHeight });
       } else if ((key === "d" || key === "u") && stream) {
         stream.scrollBy({ top: ((key === "d" ? 1 : -1) * stream.clientHeight) / 2 });
-      } else if ((key === "f" || key === "b") && stream) {
-        stream.scrollBy({ top: (key === "f" ? 1 : -1) * (stream.clientHeight - 40) });
+      } else if ((key === "f" || key === "b" || key === " " || key.startsWith("Page")) && stream) {
+        const down = key === "f" || key === "PageDown" || (key === " " && !event.shiftKey);
+        stream.scrollBy({ top: (down ? 1 : -1) * (stream.clientHeight - 40) });
+      } else if ((key === "ArrowLeft" || key === "ArrowRight") && files[selected]) {
+        // Scroll the selected file's code sideways; Shift scrolls faster.
+        const step = (key === "ArrowRight" ? 1 : -1) * (event.shiftKey ? 160 : 40);
+        for (const code of Array.from(
+          fileRoot(selected)?.querySelectorAll<HTMLElement>("[data-code]") ?? [],
+        ))
+          code.scrollBy({ left: step });
+      } else if (key === "w" || key === "l" || key === "m") {
+        const name = key === "w" ? "wrapLines" : key === "l" ? "lineNumbers" : "hunkHeaders";
+        setViewOverride((current) => ({ ...current, [name]: !prefs[name] }));
+      } else if (key === "s") {
+        setShowFiles((shown) => !shown);
+      } else if (key === "T") {
+        setHideMine((hidden) => !hidden);
+      } else if ((key === "E" || key === "R" || key === "D" || key === "h") && activeNote()) {
+        const note = activeNote()!;
+        const place = { filePath: note.filePath, side: note.side, line: note.line };
+        if (key === "E") handlers.onDraft({ ...place, noteId: note.id, body: note.body });
+        else if (key === "R") handlers.onDraft({ ...place, parentId: note.id, body: "" });
+        else if (key === "D") handlers.onDelete(note);
+        else handlers.onToggleHandled(note);
       } else if (key === "0" || key === "1" || key === "2") {
         setLayoutChoice(key === "0" ? "auto" : key === "1" ? "unified" : "split");
       } else if (key === "V" && files[selected]) {
@@ -908,7 +972,7 @@ function App() {
   const viewedCount = review ? files.filter((file) => isViewed(review, file)).length : 0;
 
   return (
-    <div className="app">
+    <div className={`app${showFiles ? "" : " no-files"}`}>
       <header className="bar">
         <span className="brand">gunk</span>
         <span className="title">{review?.title ?? ""}</span>
@@ -918,7 +982,11 @@ function App() {
           </span>
         )}
         {hideHandled && <span className="muted">handled notes hidden</span>}
+        {hideMine && <span className="muted">my notes hidden</span>}
         {singleFile && <span className="muted">single file · esc exits</span>}
+        <button type="button" className="bar-button" onClick={openThemePicker}>
+          theme
+        </button>
         <span className="keys">
           <kbd>[</kbd>
           <kbd>]</kbd> hunk <kbd>V</kbd> viewed <kbd>/</kbd> search <kbd>?</kbd> help
@@ -1147,6 +1215,7 @@ const DEFAULT_PREFERENCES: WebPreferences = {
   mode: "auto",
   lineNumbers: true,
   wrapLines: false,
+  hunkHeaders: true,
   agentNotes: true,
 };
 

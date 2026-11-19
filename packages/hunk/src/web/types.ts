@@ -66,6 +66,8 @@ export interface WebPreferences {
   mode: "auto" | "split" | "unified";
   lineNumbers: boolean;
   wrapLines: boolean;
+  /** Show the `@@` line above each hunk (`hunk_headers`); `m` toggles it. */
+  hunkHeaders: boolean;
   /** Show agent notes at start (`agent_notes`); `a` toggles them. */
   agentNotes: boolean;
 }

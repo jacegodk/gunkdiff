@@ -66,6 +66,20 @@ button {
 .keys kbd + :not(kbd) { margin-right: 6px; }
 .muted { color: var(--muted); }
 
+.app.no-files { grid-template-columns: 1fr; }
+.app.no-files .sidebar { display: none; }
+
+.bar-button {
+  font: inherit;
+  color: var(--muted);
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+.bar-button:hover { color: var(--text); }
+
 .sidebar {
   overflow-y: auto;
   background: var(--panel);
