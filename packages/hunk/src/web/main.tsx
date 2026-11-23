@@ -22,6 +22,7 @@ import { CommitDialog, type CommitPrompt } from "./commit";
 import {
   cursorRow,
   fileRoot,
+  fileRows,
   firstRowInView,
   selectedText,
   stepCursor,
@@ -666,6 +667,19 @@ function App() {
   }, []);
 
   /**
+   * Move to another file, as `.` `,` `J` `K` `U` and the sidebar do: the cursor follows to its
+   * first changed line. A folded file has no lines, so the cursor goes away.
+   */
+  const goToFile = (index: number) => {
+    const stream = streamRef.current;
+    if (!stream || index < 0 || index >= files.length) return;
+    selectFile(index);
+    setAnchor(null);
+    const at = firstChangedLineInView(stream, index);
+    setCursor(at && { fileIndex: index, ...at });
+  };
+
+  /**
    * Load one file's full text (once) and show it whole, or keep its hunks with openable gaps.
    * A failure shows as a notice.
    */
@@ -870,14 +884,14 @@ function App() {
         setCursor({ fileIndex: stop.fileIndex, side: stop.note.side, line: stop.note.line });
         revealLine(stop.fileIndex, stop.note.side, stop.note.line);
       } else if (key === "." || key === "J") {
-        selectFile(selected + 1);
+        goToFile(selected + 1);
       } else if (key === "," || key === "K") {
-        selectFile(selected - 1);
+        goToFile(selected - 1);
       } else if (key === "U" && review) {
         const next = files.findIndex(
           (file, index) => index > selected && !file.isBinary && !isViewed(review, file),
         );
-        if (next >= 0) selectFile(next);
+        if (next >= 0) goToFile(next);
         else setNotice("No unviewed file below.");
       } else if ((key === "g" || key === "Home") && stream) {
         stream.scrollTo({ top: 0 });
@@ -1011,7 +1025,7 @@ function App() {
               if (event.key === "Enter") {
                 const match = files.findIndex((file) => matchesFinder(file.path, finder));
                 setFinder(null);
-                if (match >= 0) selectFile(match);
+                if (match >= 0) goToFile(match);
               }
             }}
           />
@@ -1033,7 +1047,7 @@ function App() {
                 disabled={file.isBinary}
                 onChange={() => toggleViewed(file)}
               />
-              <button type="button" title={file.path} onClick={() => selectFile(index)}>
+              <button type="button" title={file.path} onClick={() => goToFile(index)}>
                 {/* The rtl box cuts long paths at the start; bdi keeps the path itself ltr. */}
                 <span className="name">
                   <bdi>
@@ -1240,20 +1254,14 @@ function matchesFinder(path: string, query: string) {
  * note there. Removed lines note the old side; everything else notes the new side.
  */
 function firstChangedLineInView(stream: HTMLElement, fileIndex: number) {
-  const root = document
-    .getElementById(`file-${fileIndex}`)
-    ?.querySelector("diffs-container")?.shadowRoot;
-  if (!root) return null;
+  // Take the row from the cursor's own row list, so `j` / `k` step on from it.
   const top = stream.getBoundingClientRect().top;
-  const rows = Array.from(
-    root.querySelectorAll<HTMLElement>('[data-line-type^="change-"][data-column-number]'),
+  const rows = fileRows(fileIndex).filter((row) =>
+    row.element.dataset.lineType?.startsWith("change-"),
   );
-  const row = rows.find((candidate) => candidate.getBoundingClientRect().top >= top) ?? rows[0];
-  if (!row) return null;
-  return {
-    side: row.dataset.lineType === "change-deletion" ? ("old" as const) : ("new" as const),
-    line: Number(row.dataset.columnNumber),
-  };
+  const row =
+    rows.find((candidate) => candidate.element.getBoundingClientRect().top >= top) ?? rows[0];
+  return row ? { side: row.side, line: row.line } : null;
 }
 
 /**
