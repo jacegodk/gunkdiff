@@ -983,6 +983,11 @@ function App() {
         )}
         {hideHandled && <span className="muted">handled notes hidden</span>}
         {hideMine && <span className="muted">my notes hidden</span>}
+        {anchor && (
+          <span className="select-badge">
+            SELECT · <kbd>y</kbd> copies · <kbd>c</kbd> notes · <kbd>esc</kbd> cancels
+          </span>
+        )}
         {singleFile && <span className="muted">single file · esc exits</span>}
         <button type="button" className="bar-button" onClick={openThemePicker}>
           theme

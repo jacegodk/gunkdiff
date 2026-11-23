@@ -69,6 +69,16 @@ button {
 .app.no-files { grid-template-columns: 1fr; }
 .app.no-files .sidebar { display: none; }
 
+/* `v` selection mode: orange so it stands out from every theme's accent. */
+.select-badge {
+  color: #1a1206;
+  background: #f08c2e;
+  border-radius: 6px;
+  padding: 1px 8px;
+  font-weight: 600;
+}
+.select-badge kbd { color: inherit; background: rgba(0, 0, 0, 0.15); border-color: transparent; }
+
 .bar-button {
   font: inherit;
   color: var(--muted);
