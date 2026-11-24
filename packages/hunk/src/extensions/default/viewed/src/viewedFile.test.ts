@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -177,5 +178,22 @@ describe("writeRepoFiles", () => {
     expect(doc.repos).toEqual({
       "/repo": { files: { "a.ts": { hash: "h", at: now.toISOString() } } },
     });
+  });
+});
+
+describe("gunk: a new commit resets the marks", () => {
+  test("marks written at an older HEAD read as none", () => {
+    const repo = join(dir, "repo");
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args]);
+    execFileSync("git", ["init", "-q", repo]);
+    git("commit", "-q", "--allow-empty", "-m", "one");
+    const path = join(dir, "viewed.json");
+    const at = new Date().toISOString();
+    writeRepoFiles(path, repo, { "a.ts": { hash: "h", at } }, new Date(), () => {});
+    expect(readRepoFiles(path, repo, () => {})).toEqual({ "a.ts": { hash: "h", at } });
+
+    git("commit", "-q", "--allow-empty", "-m", "two");
+    expect(readRepoFiles(path, repo, () => {})).toEqual({});
   });
 });

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
@@ -12,7 +13,23 @@ export type RepoFiles = Record<string, ViewedEntry>;
 
 export interface ViewedFileDocument {
   version: 1;
-  repos: Record<string, { files: RepoFiles }>;
+  /** `head` is the repo's HEAD commit when its marks were last written. */
+  repos: Record<string, { files: RepoFiles; head?: string }>;
+}
+
+/**
+ * gunk: return the repo's HEAD commit, or null outside git.
+ * shortcut: git only; a jj or Sapling repo returns null and keeps its marks across commits.
+ */
+export function repoHead(repoKey: string): string | null {
+  try {
+    return execFileSync("git", ["-C", repoKey, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return null;
+  }
 }
 
 export const VIEWED_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -59,14 +76,20 @@ function readDocument(
   }
 }
 
-/** Read the viewed marks stored for one repo. */
+/**
+ * Read the viewed marks stored for one repo. gunk: a new commit resets them, so marks written
+ * at another HEAD (or before HEAD was recorded) count as none.
+ */
 export function readRepoFiles(
   filePath: string,
   repoKey: string,
   log: (message: string) => void,
 ): RepoFiles {
   const { document } = readDocument(filePath, log);
-  return document.repos[repoKey]?.files ?? {};
+  const record = document.repos[repoKey];
+  if (!record) return {};
+  const head = repoHead(repoKey);
+  return head !== null && record.head !== head ? {} : record.files;
 }
 
 /** Drop entries older than VIEWED_TTL_MS. */
@@ -104,10 +127,11 @@ export function writeRepoFiles(
   for (const [key, record] of Object.entries(document.repos)) {
     if (key === repoKey) continue;
     const kept = pruneExpired(record.files, now);
-    if (Object.keys(kept).length > 0) repos[key] = { files: kept };
+    if (Object.keys(kept).length > 0) repos[key] = { ...record, files: kept };
   }
   const own = pruneExpired(files, now);
-  if (Object.keys(own).length > 0) repos[repoKey] = { files: own };
+  const head = repoHead(repoKey);
+  if (Object.keys(own).length > 0) repos[repoKey] = { files: own, ...(head ? { head } : {}) };
 
   mkdirSync(dirname(filePath), { recursive: true });
   const staged = `${filePath}.${process.pid}.tmp`;

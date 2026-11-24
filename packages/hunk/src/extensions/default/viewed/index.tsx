@@ -345,8 +345,7 @@ export default function (hunk: HunkExtensionAPI) {
   let saveFailureNotified = false;
 
   /**
-   * Load the marks for `cwd`'s repo when it differs from the one currently loaded, and wire
-   * persistence to `notify`. A reload into a different repo (a new `startup` on the same
+   * Load the marks for `cwd`'s repo from disk, and wire persistence to `notify`. A reload into a different repo (a new `startup` on the same
    * module instance) must reload marks and re-point saves at the new caller's `notify`,
    * not keep serving the previous repo's state under the new repo's identity.
    */
@@ -357,9 +356,9 @@ export default function (hunk: HunkExtensionAPI) {
     } catch {
       repoKey = cwd;
     }
-    if (getViewedState().repoKey !== repoKey) {
-      loadRepo(repoKey, readRepoFiles(stateFilePath, repoKey, hunk.log));
-    }
+    // gunk: reread on every load and reload, so a new commit (which resets the marks) and
+    // marks set from `gunk web` show up without a restart.
+    loadRepo(repoKey, readRepoFiles(stateFilePath, repoKey, hunk.log));
     setPersist((key, files) => {
       try {
         writeRepoFiles(stateFilePath, key, files, new Date(), hunk.log);
