@@ -1156,6 +1156,13 @@ const FILE_HEADER_CSS = `
   top: -16px;
   z-index: 3;
 }
+/* The file name sits in the middle of the header; the +/- counts stay at the right edge. */
+[data-diffs-header="default"] {
+  display: grid;
+  grid-template-columns: 1fr minmax(0, auto) 1fr;
+}
+[data-diffs-header] [data-header-content] { grid-column: 2; }
+[data-diffs-header] [data-metadata] { grid-column: 3; justify-self: end; }
 [data-diffs-header] [data-title] {
   font-family: var(--sans);
   font-size: 14px;
