@@ -55,7 +55,10 @@ function hunkStarts(stream: HTMLElement) {
     if (!separators[0]?.hasAttribute("data-separator-first")) {
       starts.push({ element: section, fileIndex });
     }
-    for (const element of separators) starts.push({ element, fileIndex });
+    // Land on the hunk's first row: with hunk headers off (`m`) Pierre's separators are
+    // sticky, so their own position does not move with the scroll.
+    for (const separator of separators)
+      starts.push({ element: separator.nextElementSibling ?? separator, fileIndex });
   }
   return starts;
 }

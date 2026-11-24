@@ -127,7 +127,7 @@ const FileSection = memo(function FileSection({
       theme: prefs.theme as "github-dark-dimmed",
       overflow: prefs.wrapLines ? ("wrap" as const) : ("scroll" as const),
       disableLineNumbers: !prefs.lineNumbers,
-      hunkSeparators: prefs.hunkHeaders ? ("line-info" as const) : ("simple" as const),
+      hunkSeparators: prefs.hunkHeaders ? ("line-info" as const) : ("metadata" as const),
       unsafeCSS: FILE_HEADER_CSS,
       // The file name stays at the top of the stream while a long file scrolls past.
       stickyHeader: true,
@@ -558,7 +558,8 @@ function App() {
           items: commits.map((commit) => ({
             id: commit.sha,
             label: `${commit.short} ${commit.subject}`,
-            detail: `${commit.author}, ${commit.when}`,
+            // A merge commit has no diff of its own, so it shows no counts.
+            detail: `${commit.files > 0 ? `${commit.files} file${commit.files === 1 ? "" : "s"} +${commit.additions} -${commit.deletions} · ` : ""}${commit.author}, ${commit.when}`,
           })),
           onPick: (item) => openReview(repo, `show ${item.id}`),
         }),
@@ -798,12 +799,6 @@ function App() {
         openCommitPicker();
         return;
       }
-      if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "f") {
-        // As in the TUI, ctrl+f opens gunk's search, which also finds text outside the hunks.
-        event.preventDefault();
-        setSearch((current) => ({ ...current, open: true }));
-        return;
-      }
       const stream = streamRef.current;
       const ctrlOnly = event.ctrlKey && !event.metaKey && !event.altKey;
       const inField =
@@ -850,8 +845,9 @@ function App() {
         const fileIndex = stepHunk(stream, key === "]" ? 1 : -1);
         if (fileIndex !== null) {
           setSelected(fileIndex);
+          // A folded file has no lines, so the cursor goes away there, as with `J`.
           const at = firstChangedLineInView(stream, fileIndex);
-          if (at) setCursor({ fileIndex, ...at });
+          setCursor(at && { fileIndex, ...at });
         }
       } else if (
         (key === "j" || key === "k" || key === "ArrowDown" || key === "ArrowUp") &&
