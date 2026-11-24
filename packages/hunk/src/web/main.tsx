@@ -129,6 +129,8 @@ const FileSection = memo(function FileSection({
       disableLineNumbers: !prefs.lineNumbers,
       hunkSeparators: prefs.hunkHeaders ? ("line-info" as const) : ("simple" as const),
       unsafeCSS: FILE_HEADER_CSS,
+      // The file name stays at the top of the stream while a long file scrolls past.
+      stickyHeader: true,
       enableGutterUtility: canNote,
       expandUnchanged: source?.whole === true,
       expansionLineCount: EXPAND_STEP,
@@ -1147,9 +1149,16 @@ const EMPTY_NOTES: WebNote[] = [];
  */
 const FILE_HEADER_CSS = `
 [data-diffs-header] {
-  background: var(--raised);
+  /* A theme's raised color can be see-through; lay it on the solid page color so code that
+     scrolls under the sticky header stays hidden. */
+  background: linear-gradient(var(--raised), var(--raised)), var(--bg);
   border-bottom: 1px solid var(--border);
   padding-block: 10px;
+}
+/* Stick flush with the stream top, above its 16px padding. */
+[data-diffs-header][data-sticky] {
+  top: -16px;
+  z-index: 3;
 }
 [data-diffs-header] [data-title] {
   font-family: var(--sans);
