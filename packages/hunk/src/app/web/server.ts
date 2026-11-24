@@ -253,18 +253,32 @@ async function git(repo: string, ...args: string[]) {
 /** gunk: the last commits of `repo`'s HEAD, for the commit picker (ctrl+alt+p). */
 export async function listWebCommits(repoParam: string) {
   const repo = requireRepo(repoParam);
-  const out = await git(repo, "log", "-300", "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ar");
+  // Each commit starts with \x1e; --shortstat follows its line (none for a merge commit).
+  const out = await git(
+    repo,
+    "log",
+    "-300",
+    "--shortstat",
+    "--format=%x1e%H%x1f%h%x1f%s%x1f%an%x1f%ar",
+  );
+  const count = (text: string, word: RegExp) => Number(word.exec(text)?.[1] ?? 0);
   return out
-    .split("\n")
+    .split("\x1e")
     .filter(Boolean)
-    .map((line) => {
-      const [sha, short, subject, author, when] = line.split("\x1f");
+    .map((record) => {
+      const cut = record.indexOf("\n");
+      const head = cut < 0 ? record : record.slice(0, cut);
+      const stat = cut < 0 ? "" : record.slice(cut);
+      const [sha, short, subject, author, when] = head.split("\x1f");
       return {
         sha: sha!,
         short: short!,
         subject: subject ?? "",
         author: author ?? "",
         when: when ?? "",
+        files: count(stat, /(\d+) files? changed/),
+        additions: count(stat, /(\d+) insertions?/),
+        deletions: count(stat, /(\d+) deletions?/),
       };
     });
 }

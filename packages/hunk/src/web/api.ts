@@ -62,9 +62,18 @@ async function getJson<T>(path: string): Promise<T> {
 
 /** gunk: the last commits of the repo, for the commit picker. */
 export function fetchCommits(repo: string) {
-  return getJson<{ sha: string; short: string; subject: string; author: string; when: string }[]>(
-    `/api/commits?${new URLSearchParams({ repo })}`,
-  );
+  return getJson<
+    {
+      sha: string;
+      short: string;
+      subject: string;
+      author: string;
+      when: string;
+      files: number;
+      additions: number;
+      deletions: number;
+    }[]
+  >(`/api/commits?${new URLSearchParams({ repo })}`);
 }
 
 /** gunk: the repo's worktrees and the refs a review can start from, for the review picker. */

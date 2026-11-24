@@ -43,7 +43,7 @@ const HELP_GROUPS: { title: string; rows: [keys: string[], does: string][] }[] =
   {
     title: "Find",
     rows: [
-      [["/", "ctrl+f"], "search; tab switches all source / diff only"],
+      [["/"], "search; tab switches all source / diff only (ctrl+f is the browser's find)"],
       [["n", "N"], "next / previous match"],
       [["F3", "shift+F3"], "next / previous match (ctrl+n is the browser's)"],
       [["esc"], "clear the search"],
