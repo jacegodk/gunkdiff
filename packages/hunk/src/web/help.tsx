@@ -15,7 +15,7 @@ const HELP_GROUPS: { title: string; rows: [keys: string[], does: string][] }[] =
       [["u", "d", "ctrl+u", "ctrl+d"], "half page up / down"],
       [["b", "f", "space", "shift+space"], "page up / down"],
       [["←", "→"], "scroll code sideways (shift = faster)"],
-      [["t"], "find a file by name"],
+      [["t"], "find a file by name; ↑ / ↓ pick a match, enter opens it"],
     ],
   },
   {

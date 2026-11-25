@@ -354,3 +354,6 @@ button {
 }
 .commit input:focus { outline: 1px solid var(--accent); }
 .note-actions button:disabled { opacity: 0.4; cursor: default; }
+
+/* The finder's highlighted match: ↑ / ↓ move it, Enter opens it. */
+.entry.picked { background: var(--raised); box-shadow: inset 0 0 0 1px var(--accent); }

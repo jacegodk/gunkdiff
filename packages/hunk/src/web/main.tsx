@@ -291,6 +291,8 @@ function App() {
   const [wide, setWide] = useState(() => window.innerWidth >= SPLIT_MIN_WIDTH);
   const [helpOpen, setHelpOpen] = useState(false);
   const [finder, setFinder] = useState<string | null>(null);
+  /** The highlighted row among the finder's matches; ↑ / ↓ move it, Enter opens it. */
+  const [finderAt, setFinderAt] = useState(0);
   const [hideHandled, setHideHandled] = useState(false);
   const noteIndexRef = useRef(-1);
   const [cursor, setCursor] = useState<Cursor | null>(null);
@@ -960,6 +962,7 @@ function App() {
           if (!file.isBinary && !sources.has(file.path)) void showWholeFile(file);
       } else if (key === "t") {
         setFinder("");
+        setFinderAt(0);
       } else if (key === "?") {
         setHelpOpen((open) => !open);
       } else if (key === "/") {
@@ -982,6 +985,10 @@ function App() {
   });
 
   const viewedCount = review ? files.filter((file) => isViewed(review, file)).length : 0;
+
+  const finderMatches = files.flatMap((file, index) =>
+    finder && !matchesFinder(file.path, finder) ? [] : [index],
+  );
 
   return (
     <div className={`app${showFiles ? "" : " no-files"}`}>
@@ -1016,27 +1023,37 @@ function App() {
             autoFocus
             value={finder}
             placeholder="Find file…"
-            onChange={(event) => setFinder(event.target.value)}
+            onChange={(event) => {
+              setFinder(event.target.value);
+              setFinderAt(0);
+            }}
             onKeyDown={(event) => {
               event.stopPropagation();
               if (event.key === "Escape") setFinder(null);
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                const step = event.key === "ArrowDown" ? 1 : -1;
+                setFinderAt((at) => Math.min(Math.max(at + step, 0), finderMatches.length - 1));
+              }
               if (event.key === "Enter") {
-                const match = files.findIndex((file) => matchesFinder(file.path, finder));
+                const match = finderMatches[finderAt];
                 setFinder(null);
-                if (match >= 0) goToFile(match);
+                if (match !== undefined) goToFile(match);
               }
             }}
           />
         )}
         {files.map((file, index) => {
           if (finder && !matchesFinder(file.path, finder)) return null;
+          const picked = finder !== null && finderMatches[finderAt] === index;
           const [folder, name] = splitPath(file.path);
           const noteCount = notesByFile.get(file.path)?.length ?? 0;
           const viewed = review !== null && isViewed(review, file);
           return (
             <div
               key={file.id}
-              className={`entry${index === selected ? " selected" : ""}${viewed ? " viewed" : ""}`}
+              ref={picked ? (row) => row?.scrollIntoView({ block: "nearest" }) : undefined}
+              className={`entry${index === selected ? " selected" : ""}${viewed ? " viewed" : ""}${picked ? " picked" : ""}`}
             >
               <input
                 type="checkbox"
