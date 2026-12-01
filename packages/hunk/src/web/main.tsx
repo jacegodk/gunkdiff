@@ -226,14 +226,16 @@ const FileSection = memo(function FileSection({
       {folded ? (
         <div className="folded-header">
           <span className="path">{file.path}</span>
-          <span className="add">+{file.additions}</span>
-          <span className="del">-{file.deletions}</span>
-          <span className="muted">{file.isBinary ? "binary" : "viewed"}</span>
-          {!file.isBinary && (
-            <button type="button" onClick={() => onToggleViewed(file)}>
-              show
-            </button>
-          )}
+          <span className="folded-meta">
+            <span className="add">+{file.additions}</span>
+            <span className="del">-{file.deletions}</span>
+            <span className="muted">{file.isBinary ? "binary" : "viewed"}</span>
+            {!file.isBinary && (
+              <button type="button" onClick={() => onToggleViewed(file)}>
+                show
+              </button>
+            )}
+          </span>
         </div>
       ) : null}
       {!folded &&

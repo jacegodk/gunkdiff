@@ -155,15 +155,25 @@ button {
   box-shadow: 0 0 0 1px var(--accent), 0 2px 12px rgb(0 0 0 / 0.28);
 }
 .file.folded { margin-bottom: 12px; box-shadow: none; }
+/* The file name sits in the middle, as in an open file's header; the rest stays at the right. */
 .folded-header {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr minmax(0, auto) 1fr;
   gap: 12px;
   align-items: center;
   padding: 8px 14px;
   background: var(--raised);
   font: 12px var(--mono);
 }
-.folded-header .path { flex: 1; color: var(--muted); }
+.folded-header .path {
+  grid-column: 2;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+}
+.folded-meta { grid-column: 3; justify-self: end; display: flex; gap: 12px; }
 .folded-header button { color: var(--accent); }
 
 .note-slot { padding: 8px 12px; font-family: var(--sans); }
