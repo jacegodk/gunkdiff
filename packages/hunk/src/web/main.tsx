@@ -220,12 +220,15 @@ const FileSection = memo(function FileSection({
     <section
       id={`file-${index}`}
       data-index={index}
-      className={`file${selected ? " selected" : ""}${folded ? " folded" : ""}`}
+      className={`file${selected ? " selected" : ""}${folded ? " folded" : ""}${isTestPath(file.path) ? " test" : ""}`}
       onClick={() => onSelect(index)}
     >
       {folded ? (
         <div className="folded-header">
-          <span className="path">{file.path}</span>
+          <span className="folded-name">
+            <span className="path">{file.path}</span>
+            {isTestPath(file.path) && <TestTag />}
+          </span>
           <span className="folded-meta">
             <span className="add">+{file.additions}</span>
             <span className="del">-{file.deletions}</span>
@@ -256,6 +259,7 @@ const FileSection = memo(function FileSection({
           lineAnnotations={annotations}
           selectedLines={selectedLines}
           renderAnnotation={renderAnnotation}
+          renderHeaderFilenameSuffix={isTestPath(file.path) ? () => <TestTag /> : undefined}
           disableWorkerPool
         />
       ) : (
@@ -265,12 +269,29 @@ const FileSection = memo(function FileSection({
           lineAnnotations={annotations}
           selectedLines={selectedLines}
           renderAnnotation={renderAnnotation}
+          renderHeaderFilenameSuffix={isTestPath(file.path) ? () => <TestTag /> : undefined}
           disableWorkerPool
         />
       )}
     </section>
   );
 });
+
+/** Folder names that hold tests by convention: Maven/Gradle src/test, root test(s), Jest __tests__, spec, Go testdata. */
+const TEST_FOLDERS = new Set(["test", "tests", "__tests__", "spec", "specs", "testdata"]);
+
+/** True when a folder in `path` (not the file name) is a test folder. */
+function isTestPath(path: string) {
+  return path
+    .split("/")
+    .slice(0, -1)
+    .some((folder) => TEST_FOLDERS.has(folder.toLowerCase()));
+}
+
+/** The "test" tag beside a test file's name. */
+function TestTag() {
+  return <span className="test-tag">test</span>;
+}
 
 /** Split a path into its folder (dimmed in the sidebar) and its file name. */
 function splitPath(path: string) {
@@ -1072,6 +1093,7 @@ function App() {
                     {name}
                   </bdi>
                 </span>
+                {isTestPath(file.path) && <TestTag />}
                 {noteCount > 0 && <span className="notes">{noteCount}✎</span>}
                 <span className="add">+{file.additions}</span>
                 <span className="del">-{file.deletions}</span>
