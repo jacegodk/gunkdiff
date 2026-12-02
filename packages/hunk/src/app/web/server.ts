@@ -3,7 +3,7 @@ import { isGitWorktree, resolveGitBranch } from "@hunk/git";
 import { loadAppBootstrap } from "../../core/changeset/loaders";
 import type { SavedNoteChange } from "../../core/review/savedNotes";
 import { resolveConfiguredCliInput } from "../../core/run/config";
-import type { CommonOptions } from "../../core/run/commandInputs";
+import type { CliInput, CommonOptions } from "../../core/run/commandInputs";
 import { bundledThemes, bundledThemesInfo } from "shiki";
 import { hashPatch } from "../../extensions/default/viewed/src/patchHash";
 import {
@@ -124,6 +124,7 @@ export async function loadWebReview(repoParam: string, args: string): Promise<We
   const notes = notesTarget(repo);
   return {
     title: bootstrap.changeset.title,
+    commit: await reviewCommit(repo, bootstrap.input),
     files: bootstrap.changeset.files.map((file) => ({
       id: file.id,
       path: file.path,
@@ -236,6 +237,30 @@ export async function searchWebReview(
     }
   }
   return { hits, truncated: false };
+}
+
+/**
+ * gunk: the subject of the newest commit a review shows, and how many commits it spans; null when
+ * the review ends at the working tree or git cannot answer (jj, Sapling).
+ */
+async function reviewCommit(repo: string, input: CliInput) {
+  let from: string | undefined;
+  let to: string;
+  if (input.kind === "show") to = input.ref ?? "HEAD";
+  else if (input.kind === "vcs" && input.rangeEndpoints) ({ from, to } = input.rangeEndpoints);
+  else if (input.kind === "vcs" && input.range?.includes("..")) {
+    [from, to = ""] = input.range.split(/\.\.\.?/);
+    to ||= "HEAD";
+  } else return null;
+  try {
+    const subject = (await git(repo, "log", "-1", "--format=%s", to, "--")).trim();
+    const count = from
+      ? Number((await git(repo, "rev-list", "--count", `${from}..${to}`, "--")).trim())
+      : 1;
+    return { subject, count };
+  } catch {
+    return null;
+  }
 }
 
 /** Run one read-only git command in `repo`; throw git's message when it fails. */

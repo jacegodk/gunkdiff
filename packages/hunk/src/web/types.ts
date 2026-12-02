@@ -46,6 +46,8 @@ export interface WebNote {
 /** gunk: the browser review `/api/review` sends for one `?repo=&args=` pair. */
 export interface WebReview {
   title: string;
+  /** The newest commit's subject and the commit count; null when the review ends at the working tree. */
+  commit: { subject: string; count: number } | null;
   files: WebReviewFile[];
   /** Viewed marks by file path, shared with the TUI's hunk-viewed marks. */
   viewed: Record<string, { hash: string; at: string }>;

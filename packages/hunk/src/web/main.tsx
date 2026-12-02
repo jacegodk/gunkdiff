@@ -1018,6 +1018,12 @@ function App() {
       <header className="bar">
         <span className="brand">gunk</span>
         <span className="title">{review?.title ?? ""}</span>
+        <span className="commit-subject" title={review?.commit?.subject}>
+          {review?.commit?.subject}
+          {review?.commit && review.commit.count > 1 && (
+            <span className="muted"> (+{review.commit.count - 1} earlier)</span>
+          )}
+        </span>
         {review && (
           <span className="muted">
             {viewedCount}/{files.length} viewed
