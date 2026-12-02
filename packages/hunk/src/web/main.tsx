@@ -879,9 +879,15 @@ function App() {
         stream
       ) {
         const down = key === "j" || key === "ArrowDown";
+        // With no cursor, start in view; a folded selected file has no rows, so step past it.
         const next = cursor
           ? stepCursor(cursor, down ? 1 : -1, files.length)
-          : firstRowInView(selected, stream.getBoundingClientRect().top + 60);
+          : (firstRowInView(selected, stream.getBoundingClientRect().top + 60) ??
+            stepCursor(
+              { fileIndex: selected, side: "new", line: -1 },
+              down ? 1 : -1,
+              files.length,
+            ));
         if (next) {
           if (anchor && next.fileIndex !== anchor.fileIndex) return;
           setCursor(next);

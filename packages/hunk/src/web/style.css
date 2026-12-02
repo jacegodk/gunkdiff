@@ -380,13 +380,10 @@ button {
 /* The finder's highlighted match: ↑ / ↓ move it, Enter opens it. */
 .entry.picked { background: var(--raised); box-shadow: inset 0 0 0 1px var(--accent); }
 
-/* Files in a test folder: dashed accent outline, a stripe on the left edge and a "test" tag. */
+/* Files in a test folder: dashed accent outline and a "test" tag. */
 :root { --test: #986ee2; }
 :root[data-appearance="light"] { --test: #8250df; }
-.file.test {
-  border: 1px dashed var(--accent);
-  border-left: 4px solid var(--test);
-}
+.file.test { border: 1px dashed var(--accent); }
 .test-tag {
   flex-shrink: 0;
   padding: 0 6px;
